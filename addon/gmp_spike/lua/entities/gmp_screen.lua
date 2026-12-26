@@ -1,3 +1,4 @@
+if GMP_DEV_FETCH then ENT = {} end
 -- gmp_screen: spike screen entity. DHTML panel -> html material -> rt_screen.
 AddCSLuaFile()
 
@@ -129,4 +130,8 @@ if CLIENT then
 	function ENT:OnRemove()
 		if IsValid(self.Panel) then self.Panel:Remove() end
 	end
+end
+
+if GMP_DEV_FETCH then
+	scripted_ents.Register(ENT, "gmp_screen")
 end
