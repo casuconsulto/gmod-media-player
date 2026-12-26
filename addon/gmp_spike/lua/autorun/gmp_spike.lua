@@ -6,6 +6,8 @@
 GMP = GMP or {}
 GMP.BaseURL = CreateConVar("gmp_spike_base", "", FCVAR_ARCHIVE,
 	"base url serving player/index.html and media/ (https, no trailing slash)")
+GMP.PlayerURL = CreateConVar("gmp_spike_player", "", FCVAR_ARCHIVE,
+	"full player page url; overrides <base>/player/index.html")
 
 local function log(fmt, ...)
 	print(string.format("[gmp-spike] " .. fmt, ...))
@@ -135,8 +137,13 @@ if CLIENT then
 	end)
 
 	-- gmp_play vp9 | vp8 | h264   (files under <base>/media/test-<name>.*)
+	-- gmp_play <full-url>          (any direct media url)
 	concommand.Add("gmp_play", function(_, _, args)
 		local name = args[1] or "vp9"
+		if string.find(name, "://", 1, true) then
+			sendCmd("play", name)
+			return
+		end
 		local ext = (name == "h264") and "mp4" or "webm"
 		local base = GMP.BaseURL:GetString()
 		if base == "" then

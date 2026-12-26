@@ -46,7 +46,10 @@ if CLIENT then
 			GMP.Log("console %s", tostring(msg))
 		end
 
-		if base ~= "" then
+		local playerURL = GMP.PlayerURL:GetString()
+		if playerURL ~= "" then
+			panel:OpenURL(playerURL)
+		elseif base ~= "" then
 			panel:OpenURL(base .. "/player/index.html")
 		else
 			GMP.Log("gmp_spike_base unset; set it then respawn the screen")

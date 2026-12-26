@@ -21,7 +21,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("[gmp-serve] %s %s" % (self.command, self.path), flush=True)
 
+    def do_HEAD(self):
+        self._serve(head_only=True)
+
     def do_GET(self):
+        self._serve(head_only=False)
+
+    def _serve(self, head_only):
         path = os.path.normpath(os.path.join(ROOT, self.path.split("?")[0].lstrip("/")))
         if not path.startswith(ROOT) or not os.path.isfile(path):
             self.send_error(404)
@@ -49,6 +55,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
+        if head_only:
+            return
         with open(path, "rb") as f:
             f.seek(start)
             remaining = end - start + 1
