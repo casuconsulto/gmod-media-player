@@ -25,7 +25,7 @@ if CLIENT then
 	function ENT:OpenPlayer()
 		if IsValid(self.Panel) then self.Panel:Remove() end
 		self.Mat = nil
-		local panel = vgui.Create("DHTML")
+		local panel = vgui.Create("DHTML", GetHUDPanel())
 		-- spike: panel stays visible in the corner. a hidden/alpha-0 panel
 		-- may never paint or run; visibility eliminates that variable and
 		-- lets the tester see the video even if the screen texture fails.
@@ -34,7 +34,19 @@ if CLIENT then
 		panel:SetAlpha(255)
 		panel:SetMouseInputEnabled(false)
 		panel:SetKeyboardInputEnabled(false)
+		panel:SetVisible(true)
+		panel:MoveToFront()
 		self.Panel = panel
+		-- poll loading state: distinguishes never-started from stuck-loading
+		for i = 1, 10 do
+			timer.Simple(i * 2, function()
+				if IsValid(panel) then
+					GMP.Log("poll t=%ds loading=%s url=%s visible=%s pos=%d,%d size=%dx%d",
+						i * 2, tostring(panel:IsLoading()), tostring(panel:GetURL()),
+						tostring(panel:IsVisible()), panel:GetPos(), panel:GetSize())
+				end
+			end)
+		end
 
 		local base = GMP.Base()
 		GMP.Log("creating panel base=%q", base)
@@ -91,6 +103,7 @@ if CLIENT then
 	end
 
 	function ENT:Draw()
+		if IsValid(self.Panel) then self.Panel:UpdateHTMLTexture() end
 		if not self.Mat and IsValid(self.Panel) then
 			local htmlMat = self.Panel:GetHTMLMaterial()
 			if htmlMat then
