@@ -32,7 +32,7 @@ if CLIENT then
 		panel:SetKeyboardInputEnabled(false)
 		self.Panel = panel
 
-		local base = GMP.BaseURL:GetString()
+		local base = GMP.Base()
 		-- bridge registration after document load: works on stock cef and
 		-- under gmodpatchtool site isolation (early calls are dropped there)
 		panel.OnDocumentReady = function()
@@ -48,13 +48,15 @@ if CLIENT then
 
 		local playerURL = GMP.PlayerURL:GetString()
 		if playerURL ~= "" then
+			GMP.Log("opening player url=%s", playerURL)
 			panel:OpenURL(playerURL)
 		elseif base ~= "" then
+			GMP.Log("opening player url=%s/player/index.html", base)
 			panel:OpenURL(base .. "/player/index.html")
 		else
-			GMP.Log("gmp_spike_base unset; set it then respawn the screen")
+			GMP.Log("gmp_spike_base unset; set gmp_spike_base 127.0.0.1:8931 then respawn the screen")
 			panel:SetHTML("<body style='background:#111;color:#0f0;font-family:monospace'>"
-				.. "set gmp_spike_base, then respawn</body>")
+				.. "set gmp_spike_base 127.0.0.1:8931, then respawn</body>")
 		end
 	end
 

@@ -9,6 +9,19 @@ GMP.BaseURL = CreateConVar("gmp_spike_base", "", FCVAR_ARCHIVE,
 GMP.PlayerURL = CreateConVar("gmp_spike_player", "", FCVAR_ARCHIVE,
 	"full player page url; overrides <base>/player/index.html")
 
+-- the source console treats // as a comment, so a pasted http://host:port
+-- arrives truncated to "http:". accept bare host:port and add the scheme.
+function GMP.NormalizeBase(raw)
+	raw = string.Trim(raw or "")
+	raw = string.gsub(raw, "/+$", "")
+	if raw == "" then return "" end
+	if string.find(raw, "://", 1, true) then return raw end
+	return "http://" .. raw
+end
+function GMP.Base()
+	return GMP.NormalizeBase(GMP.BaseURL:GetString())
+end
+
 local function log(fmt, ...)
 	print(string.format("[gmp-spike] " .. fmt, ...))
 end
@@ -145,12 +158,23 @@ if CLIENT then
 			return
 		end
 		local ext = (name == "h264") and "mp4" or "webm"
-		local base = GMP.BaseURL:GetString()
+		local base = GMP.Base()
 		if base == "" then
-			log("set gmp_spike_base first, e.g. gmp_spike_base https://example.test/gmp")
+			log("set gmp_spike_base first, e.g. gmp_spike_base 127.0.0.1:8931 (no scheme, console eats //)")
 			return
 		end
 		sendCmd("play", string.format("%s/media/test-%s.%s", base, name, ext))
+	end)
+
+	concommand.Add("gmp_status", function()
+		log("status base_raw=%q base=%q player=%q screens=%d state_url=%q expected=%.3f paused=%s",
+			GMP.BaseURL:GetString(), GMP.Base(), GMP.PlayerURL:GetString(),
+			#ents.FindByClass("gmp_screen"), GMP.State.url,
+			GMP.ExpectedPosition(), tostring(GMP.State.paused))
+		eachScreen(function(ent)
+			log("status screen panel=%s mat=%s", tostring(IsValid(ent.Panel)),
+				tostring(ent.Mat ~= nil))
+		end)
 	end)
 
 	concommand.Add("gmp_pause", function() sendCmd("pause") end)
