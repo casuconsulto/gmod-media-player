@@ -1,0 +1,76 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>gmp spike player</title>
+<style>
+  html,body{margin:0;padding:0;background:#000;overflow:hidden;height:100%}
+  video{width:100%;height:100%;display:block;background:#000}
+  #hud{position:fixed;left:8px;bottom:8px;color:#0f0;font:14px monospace;
+       text-shadow:1px 1px 0 #000;white-space:pre}
+</style></head><body>
+<video id="v" preload="auto" playsinline></video>
+<div id="hud">gmp spike: idle</div>
+<script>
+"use strict";
+var v = document.getElementById("v");
+var hud = document.getElementById("hud");
+var state = { url: "", startedWall: 0 };
+
+function emit(kind, data) {
+  // lua bridge; registered by the addon via DHTML:AddFunction after load
+  try { if (window.gmp && window.gmp.onEvent) window.gmp.onEvent(kind, JSON.stringify(data || {})); } catch (e) {}
+}
+function snapshot() {
+  return {
+    currentTime: v.currentTime, duration: v.duration || 0,
+    paused: v.paused, ended: v.ended, readyState: v.readyState,
+    playbackRate: v.playbackRate, volume: v.volume,
+    bufferedEnd: v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0,
+    videoWidth: v.videoWidth, videoHeight: v.videoHeight,
+    error: v.error ? { code: v.error.code, message: v.error.message || "" } : null,
+    src: v.currentSrc || ""
+  };
+}
+["loadedmetadata","canplay","playing","pause","seeking","seeked","waiting",
+ "stalled","ended","error","timeupdate"].forEach(function (ev) {
+  v.addEventListener(ev, function () {
+    if (ev !== "timeupdate") emit(ev, snapshot());
+    hud.textContent = "gmp spike  t=" + v.currentTime.toFixed(2) +
+      " / " + (v.duration || 0).toFixed(1) +
+      (v.paused ? "  paused" : "  playing") +
+      "  " + v.videoWidth + "x" + v.videoHeight;
+  });
+});
+
+window.gmpPlayer = {
+  probe: function () {
+    var pairs = {
+      "vp9+opus":  'video/webm; codecs="vp09.00.10.08, opus"',
+      "vp8+vorbis":'video/webm; codecs="vp8, vorbis"',
+      "h264+aac":  'video/mp4; codecs="avc1.42E01E, mp4a.40.2"',
+      "av1+opus":  'video/webm; codecs="av01.0.05M.08, opus"',
+      "webm": "video/webm", "mp4": "video/mp4"
+    };
+    var out = { userAgent: navigator.userAgent, canPlayType: {} };
+    for (var k in pairs) out.canPlayType[k] = v.canPlayType(pairs[k]);
+    emit("probe", out);
+    return out;
+  },
+  play: function (url, offset) {
+    state.url = url; state.startedWall = Date.now();
+    v.src = url;
+    var seek = function () {
+      v.removeEventListener("loadedmetadata", seek);
+      if (offset && offset > 0) v.currentTime = offset;
+      v.play();
+    };
+    v.addEventListener("loadedmetadata", seek);
+    emit("play-requested", { url: url, offset: offset || 0 });
+  },
+  pause: function () { v.pause(); },
+  resume: function () { v.play(); },
+  seek: function (t) { v.currentTime = t; emit("seek-requested", { target: t, before: v.currentTime }); },
+  setRate: function (r) { v.playbackRate = r; },
+  setVolume: function (x) { v.volume = Math.max(0, Math.min(1, x)); },
+  report: function () { emit("report", snapshot()); }
+};
+emit("ready", { userAgent: navigator.userAgent });
+</script></body></html>

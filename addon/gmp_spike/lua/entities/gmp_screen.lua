@@ -1,0 +1,100 @@
+-- gmp_screen: spike screen entity. DHTML panel -> html material -> rt_screen.
+AddCSLuaFile()
+
+ENT.Type = "anim"
+ENT.Base = "base_anim"
+ENT.PrintName = "gmp spike screen"
+ENT.Category = "gmp spike"
+ENT.Spawnable = true
+ENT.AdminOnly = false
+
+function ENT:Initialize()
+	if SERVER then
+		self:SetModel("models/props_phx/rt_screen.mdl")
+		self:PhysicsInit(SOLID_VPHYSICS)
+		self:SetMoveType(MOVETYPE_VPHYSICS)
+		self:SetSolid(SOLID_VPHYSICS)
+		local phys = self:GetPhysicsObject()
+		if IsValid(phys) then phys:Wake() end
+	else
+		self:OpenPlayer()
+	end
+end
+
+if CLIENT then
+	function ENT:OpenPlayer()
+		if IsValid(self.Panel) then self.Panel:Remove() end
+		self.Mat = nil
+		local panel = vgui.Create("DHTML")
+		panel:SetSize(1280, 720)
+		panel:SetAlpha(0)
+		panel:SetMouseInputEnabled(false)
+		panel:SetKeyboardInputEnabled(false)
+		self.Panel = panel
+
+		local base = GMP.BaseURL:GetString()
+		-- bridge registration after document load: works on stock cef and
+		-- under gmodpatchtool site isolation (early calls are dropped there)
+		panel.OnDocumentReady = function()
+			panel:AddFunction("gmp", "onEvent", function(kind, json)
+				GMP.OnPlayerEvent(kind, json)
+			end)
+			GMP.Log("player page ready")
+			self:ApplyState()
+		end
+		panel.ConsoleMessage = function(_, msg)
+			GMP.Log("console %s", tostring(msg))
+		end
+
+		if base ~= "" then
+			panel:OpenURL(base .. "/player/index.html")
+		else
+			GMP.Log("gmp_spike_base unset; set it then respawn the screen")
+			panel:SetHTML("<body style='background:#111;color:#0f0;font-family:monospace'>"
+				.. "set gmp_spike_base, then respawn</body>")
+		end
+	end
+
+	function ENT:RunJS(js)
+		if IsValid(self.Panel) then self.Panel:RunJavascript(js) end
+	end
+
+	function ENT:ApplyState()
+		if not IsValid(self.Panel) then return end
+		local st = GMP.State
+		if st.url == "" then return end
+		local expected = GMP.ExpectedPosition()
+		if st.paused then
+			self:RunJS(string.format(
+				"gmpPlayer.play(%q, %.3f); setTimeout(function(){gmpPlayer.pause()}, 300)",
+				st.url, expected))
+		else
+			self:RunJS(string.format("gmpPlayer.play(%q, %.3f)", st.url, expected))
+		end
+	end
+
+	function ENT:Draw()
+		if not self.Mat and IsValid(self.Panel) then
+			local htmlMat = self.Panel:GetHTMLMaterial()
+			if htmlMat then
+				local uid = string.Replace(htmlMat:GetName(), "__vgui_texture_", "")
+				self.Mat = CreateMaterial("gmp_spike_screen_" .. uid, "UnlitGeneric", {
+					["$basetexture"] = htmlMat:GetName(),
+					["$basetexturetransform"] = "center .5 .5 scale 1 1 rotate 0 translate 0 0",
+					["$model"] = "1",
+				})
+			end
+		end
+		if self.Mat then
+			render.ModelMaterialOverride(self.Mat)
+			self:DrawModel()
+			render.ModelMaterialOverride(nil)
+		else
+			self:DrawModel()
+		end
+	end
+
+	function ENT:OnRemove()
+		if IsValid(self.Panel) then self.Panel:Remove() end
+	end
+end
