@@ -43,8 +43,8 @@ if CLIENT then
 				if IsValid(panel) then
 					local px, py = panel:GetPos()
 					local pw, ph = panel:GetSize()
-					GMP.Log("poll t=%ds loading=%s url=%s visible=%s pos=%d,%d size=%dx%d",
-						i * 2, tostring(panel:IsLoading()), tostring(panel:GetURL()),
+					GMP.Log("poll t=%ds loading=%s visible=%s pos=%d,%d size=%dx%d",
+						i * 2, tostring(panel:IsLoading()),
 						tostring(panel:IsVisible()), px, py, pw, ph)
 				end
 			end)
