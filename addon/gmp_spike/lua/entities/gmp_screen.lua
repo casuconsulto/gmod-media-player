@@ -41,9 +41,11 @@ if CLIENT then
 		for i = 1, 10 do
 			timer.Simple(i * 2, function()
 				if IsValid(panel) then
+					local px, py = panel:GetPos()
+					local pw, ph = panel:GetSize()
 					GMP.Log("poll t=%ds loading=%s url=%s visible=%s pos=%d,%d size=%dx%d",
 						i * 2, tostring(panel:IsLoading()), tostring(panel:GetURL()),
-						tostring(panel:IsVisible()), panel:GetPos(), panel:GetSize())
+						tostring(panel:IsVisible()), px, py, pw, ph)
 				end
 			end)
 		end
