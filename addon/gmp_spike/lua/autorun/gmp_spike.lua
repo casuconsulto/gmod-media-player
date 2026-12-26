@@ -177,6 +177,10 @@ if CLIENT then
 		end)
 	end)
 
+	concommand.Add("gmp_reopen", function()
+		eachScreen(function(ent) ent:OpenPlayer() end)
+	end)
+
 	concommand.Add("gmp_pause", function() sendCmd("pause") end)
 	concommand.Add("gmp_resume", function() sendCmd("resume") end)
 	concommand.Add("gmp_seek", function(_, _, args) sendCmd("seek", args[1] or "0") end)

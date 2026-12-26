@@ -26,20 +26,32 @@ if CLIENT then
 		if IsValid(self.Panel) then self.Panel:Remove() end
 		self.Mat = nil
 		local panel = vgui.Create("DHTML")
-		panel:SetSize(1280, 720)
-		panel:SetAlpha(0)
+		-- spike: panel stays visible in the corner. a hidden/alpha-0 panel
+		-- may never paint or run; visibility eliminates that variable and
+		-- lets the tester see the video even if the screen texture fails.
+		panel:SetSize(640, 360)
+		panel:SetPos(ScrW() - 660, 20)
+		panel:SetAlpha(255)
 		panel:SetMouseInputEnabled(false)
 		panel:SetKeyboardInputEnabled(false)
 		self.Panel = panel
 
 		local base = GMP.Base()
-		-- bridge registration after document load: works on stock cef and
-		-- under gmodpatchtool site isolation (early calls are dropped there)
-		panel.OnDocumentReady = function()
+		GMP.Log("creating panel base=%q", base)
+		-- bridge registration at begin-loading: earliest point that works
+		-- on stock cef and under gmodpatchtool site isolation
+		panel.OnBeginLoadingDocument = function(_, url)
+			GMP.Log("begin loading %s", tostring(url))
 			panel:AddFunction("gmp", "onEvent", function(kind, json)
 				GMP.OnPlayerEvent(kind, json)
 			end)
+		end
+		panel.OnFinishLoadingDocument = function(_, url)
+			GMP.Log("finish loading %s", tostring(url))
+		end
+		panel.OnDocumentReady = function()
 			GMP.Log("player page ready")
+			panel:RunJavascript("gmpPlayer.probe()")
 			self:ApplyState()
 		end
 		panel.ConsoleMessage = function(_, msg)
