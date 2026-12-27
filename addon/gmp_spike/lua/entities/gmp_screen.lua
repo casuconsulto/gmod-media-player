@@ -29,6 +29,31 @@ function ENT:GetQuad()
 		+ self:GetUp() * 37.6, 112, 66
 end
 
+-- immovable furniture (oz, 2026-12-26: tv knocked flat mid-kazoo).
+-- EnableMotion(false) alone wasn't enough: SpawnFunction's Activate()
+-- and physgun/gravity-gun handling can wake the physobj, after which
+-- player collision and thrown props topple the thin screen. freeze is
+-- re-asserted after Activate, on physgun drop (autorun hook), and on
+-- any physics collision while not held. MOVETYPE_VPHYSICS stays so
+-- physgun can still place it; remover/toolgun delete as normal.
+function ENT:FreezePhysics()
+	if not SERVER then return end
+	local phys = self:GetPhysicsObject()
+	if not IsValid(phys) then return end
+	phys:SetVelocity(Vector(0, 0, 0))
+	phys:SetAngleVelocity(Vector(0, 0, 0))
+	phys:SetMass(50000)
+	phys:EnableDrag(false)
+	phys:EnableGravity(false)
+	phys:EnableMotion(false)
+	phys:Sleep()
+end
+
+function ENT:PhysicsCollide()
+	if self:IsPlayerHolding() then return end
+	self:FreezePhysics()
+end
+
 function ENT:Initialize()
 	self:SetModel("models/props_phx/rt_screen.mdl")
 	local pane = self.GetIsPane and self:GetIsPane()
@@ -42,10 +67,7 @@ function ENT:Initialize()
 			self:PhysicsInit(SOLID_VPHYSICS)
 			self:SetMoveType(MOVETYPE_VPHYSICS)
 			self:SetSolid(SOLID_VPHYSICS)
-			local phys = self:GetPhysicsObject()
-			-- frozen upright: awake thin screen topples flat and
-			-- reads invisible
-			if IsValid(phys) then phys:EnableMotion(false) end
+			self:FreezePhysics()
 		end
 		self:SetUseType(SIMPLE_USE)
 	else
@@ -65,6 +87,8 @@ function ENT:SpawnFunction(ply, tr, class)
 	ent:SetAngles(Angle(0, ang.y + 180, 0))
 	ent:Spawn()
 	ent:Activate()
+	-- Activate can wake the physobj Initialize just froze
+	ent:FreezePhysics()
 	return ent
 end
 
@@ -310,15 +334,28 @@ if CLIENT then
 				m:SetScale(Vector(u1, v1, 1))
 				self.Mat:SetMatrix("$basetexturetransform", m)
 			end
+			-- explicit corners from the entity's own right/up axes:
+			-- DrawQuadEasy derives quad up from the normal alone, so
+			-- a pitched/rolled screen (physgun-placed, or flat on
+			-- the ground) had the quad rotated against the model.
+			-- entity right is the viewer's left when facing the
+			-- screen front, hence the sign. cull disabled so
+			-- winding can't blank it in odd orientations.
+			local right, up = self:GetRight(), self:GetUp()
+			local function drawQuad(c, w, h, col)
+				local hw, hh = right * (w / 2), up * (h / 2)
+				render.CullMode(MATERIAL_CULLMODE_DISABLED)
+				render.DrawQuad(c + hw + hh, c - hw + hh,
+					c - hw - hh, c + hw - hh, col)
+				render.CullMode(MATERIAL_CULLMODE_CCW)
+			end
 			if pane then
 				-- thin dark backing slightly larger, so the pane
 				-- reads as a surface on the wall, not a decal
-				render.DrawQuadEasy(center - self:GetForward() * 0.5,
-					self:GetForward(), qw + 4, qh + 4,
-					Color(18, 18, 20), 180)
+				drawQuad(center - self:GetForward() * 0.5,
+					qw + 4, qh + 4, Color(18, 18, 20))
 			end
-			render.DrawQuadEasy(center, self:GetForward(), qw, qh,
-				Color(255, 255, 255), 180)
+			drawQuad(center, qw, qh, Color(255, 255, 255))
 		end
 	end
 

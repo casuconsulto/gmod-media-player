@@ -32,7 +32,7 @@ function GMP.Base() return GMP.NormalizeBase(GMP.Backend:GetString()) end
 function GMP.Log(fmt, ...) MsgN(string.format("[gmp] " .. fmt, ...)) end
 -- bump on every lua change: dev-fetch freshness is otherwise unprovable
 -- from a console paste (stale lua = identical symptoms to live bugs)
-GMP.LuaVersion = "2026-12-26-drawscreen1"
+GMP.LuaVersion = "2026-12-26-frozen1"
 GMP.Log("lua version %s realm=%s", GMP.LuaVersion,
 	CLIENT and "client" or "server")
 
@@ -802,6 +802,26 @@ end
 local COMPUTER = { Type = "anim", Base = "base_anim",
 	PrintName = "gmp request computer", Category = "gmp",
 	Spawnable = true, AdminOnly = false }
+-- immovable furniture, same contract as gmp_screen: physgun places
+-- it, release freezes it in the placed orientation, no falling or
+-- bouncing (oz, 2026-12-26). re-asserted after Activate, on physgun
+-- drop, and on collision while not held.
+function COMPUTER:FreezePhysics()
+	if not SERVER then return end
+	local phys = self:GetPhysicsObject()
+	if not IsValid(phys) then return end
+	phys:SetVelocity(Vector(0, 0, 0))
+	phys:SetAngleVelocity(Vector(0, 0, 0))
+	phys:SetMass(50000)
+	phys:EnableDrag(false)
+	phys:EnableGravity(false)
+	phys:EnableMotion(false)
+	phys:Sleep()
+end
+function COMPUTER:PhysicsCollide()
+	if self:IsPlayerHolding() then return end
+	self:FreezePhysics()
+end
 function COMPUTER:Initialize()
 	-- verified stock hl2 props; workspace001 was unverified/invisible
 	self:SetModel("models/props_c17/furnituretable001a.mdl")
@@ -810,8 +830,7 @@ function COMPUTER:Initialize()
 		self:PhysicsInit(SOLID_VPHYSICS)
 		self:SetMoveType(MOVETYPE_VPHYSICS)
 		self:SetSolid(SOLID_VPHYSICS)
-		local phys = self:GetPhysicsObject()
-		if IsValid(phys) then phys:EnableMotion(false) end
+		self:FreezePhysics()
 		self:SetUseType(SIMPLE_USE)
 	else
 		self:SetRenderBounds(Vector(-70, -70, -10), Vector(70, 70, 90))
@@ -825,7 +844,30 @@ function COMPUTER:SpawnFunction(ply, tr, class)
 	ent:SetAngles(Angle(0, ang.y + 180, 0))
 	ent:Spawn()
 	ent:Activate()
+	ent:FreezePhysics()
 	return ent
+end
+if SERVER then
+	-- physgun places, release freezes in place: no drop, no bounce,
+	-- no landing flat. gravity-gun punt is not placement, block it.
+	local function isFurniture(ent)
+		return IsValid(ent) and (ent:GetClass() == "gmp_screen"
+			or ent:GetClass() == "gmp_computer")
+			and not (ent.GetIsPane and ent:GetIsPane())
+	end
+	hook.Add("PhysgunDrop", "gmp_freeze_on_drop", function(_, ent)
+		if isFurniture(ent) then
+			-- next tick: physgun may re-enable motion after the hook
+			timer.Simple(0, function()
+				if IsValid(ent) and ent.FreezePhysics then
+					ent:FreezePhysics()
+				end
+			end)
+		end
+	end)
+	hook.Add("GravityGunPunt", "gmp_no_punt", function(_, ent)
+		if isFurniture(ent) then return false end
+	end)
 end
 if CLIENT then
 	-- hl2 props face +x natively, same as the entity, so yaw 0 puts the
