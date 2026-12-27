@@ -631,10 +631,45 @@ if CLIENT then
 	-- center lands at (dx, dy) in entity space, its bottom on the
 	-- tabletop (entity obb top). dx forward, dy left.
 	local parts = {
-		{ model = "models/props_lab/monitor02.mdl", dx = -8, dy = 0 },
-		{ model = "models/props_c17/computer01_keyboard.mdl", dx = 11, dy = 0 },
-		{ model = "models/props_lab/harddrive02.mdl", dx = -8, dy = -20 },
+		{ name = "monitor", model = "models/props_lab/monitor02.mdl",
+			dx = -8, dy = 0 },
+		{ name = "keyboard",
+			model = "models/props_c17/computer01_keyboard.mdl",
+			dx = 11, dy = 0 },
+		{ name = "tower", model = "models/props_lab/harddrive02.mdl",
+			dx = -8, dy = -20 },
 	}
+	-- calibration: gmp_nudge monitor|keyboard|tower <dx> <dy> <dz>
+	-- shifts a part live; gmp_computer_debug logs table/part bounds
+	-- and world positions so one paste calibrates the defaults.
+	GMP.PartNudge = GMP.PartNudge or {}
+	concommand.Add("gmp_nudge", function(_, _, args)
+		local name = args[1]
+		if not name then
+			GMP.Log("usage: gmp_nudge monitor|keyboard|tower dx dy dz")
+			return
+		end
+		GMP.PartNudge[name] = Vector(tonumber(args[2]) or 0,
+			tonumber(args[3]) or 0, tonumber(args[4]) or 0)
+		GMP.Log("nudge %s = %s", name, tostring(GMP.PartNudge[name]))
+	end)
+	concommand.Add("gmp_computer_debug", function()
+		for _, ent in ipairs(ents.FindByClass("gmp_computer")) do
+			GMP.Log("computer pos=%s ang=%s obbmins=%s obbmaxs=%s",
+				tostring(ent:GetPos()), tostring(ent:GetAngles()),
+				tostring(ent:OBBMins()), tostring(ent:OBBMaxs()))
+			if ent.PartModels then
+				for i, part in ipairs(parts) do
+					local m = ent.PartModels[i]
+					if IsValid(m) then
+						GMP.Log(" part %s world=%s obbmins=%s obbmaxs=%s",
+							part.name, tostring(m:GetPos()),
+							tostring(m:OBBMins()), tostring(m:OBBMaxs()))
+					end
+				end
+			end
+		end
+	end)
 	function COMPUTER:Draw()
 		self:DrawModel()
 		if not self.PartModels then
@@ -647,17 +682,19 @@ if CLIENT then
 				end
 			end
 		end
+		-- recompute every draw, never cache: bounds read before the
+		-- model finished loading are zero, and a cached zero offset
+		-- put the parts at ground level behind the table (2026-12-26)
 		local tableTop = self:OBBMaxs().z
 		for i, part in ipairs(parts) do
 			local m = self.PartModels[i]
 			if IsValid(m) then
-				if not part.offset then
-					local mins, maxs = m:OBBMins(), m:OBBMaxs()
-					local cx, cy = (mins.x + maxs.x) / 2, (mins.y + maxs.y) / 2
-					part.offset = Vector(part.dx - cx, part.dy - cy,
-						tableTop - mins.z + 0.1)
-				end
-				m:SetPos(self:LocalToWorld(part.offset))
+				local mins, maxs = m:OBBMins(), m:OBBMaxs()
+				local cx, cy = (mins.x + maxs.x) / 2, (mins.y + maxs.y) / 2
+				local offset = Vector(part.dx - cx, part.dy - cy,
+					tableTop - mins.z + 0.1)
+					+ (GMP.PartNudge[part.name] or Vector(0, 0, 0))
+				m:SetPos(self:LocalToWorld(offset))
 				m:SetAngles(self:LocalToWorldAngles(Angle(0, 0, 0)))
 				m:DrawModel()
 			end
