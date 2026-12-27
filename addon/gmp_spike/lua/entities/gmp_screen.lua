@@ -13,15 +13,31 @@ ENT.AdminOnly = false
 
 function ENT:Initialize()
 	self:SetModel("models/props_phx/rt_screen.mdl")
+	self:SetModelScale(2)
+	self:DrawShadow(true)
 	if SERVER then
 		self:PhysicsInit(SOLID_VPHYSICS)
 		self:SetMoveType(MOVETYPE_VPHYSICS)
 		self:SetSolid(SOLID_VPHYSICS)
 		local phys = self:GetPhysicsObject()
-		if IsValid(phys) then phys:Wake() end
+		-- frozen upright: awake thin screen topples flat and reads invisible
+		if IsValid(phys) then phys:EnableMotion(false) end
 	else
+		self:SetRenderBounds(Vector(-80, -80, -60), Vector(80, 80, 60))
 		self:OpenPlayer()
 	end
+end
+
+-- spawn upright facing the player, raised so the panel clears the floor
+function ENT:SpawnFunction(ply, tr, class)
+	if not tr.Hit then return end
+	local ent = ents.Create(class)
+	local ang = ply:EyeAngles()
+	ent:SetPos(tr.HitPos + Vector(0, 0, 42))
+	ent:SetAngles(Angle(0, ang.y + 180, 0))
+	ent:Spawn()
+	ent:Activate()
+	return ent
 end
 
 if CLIENT then
@@ -37,7 +53,8 @@ if CLIENT then
 		panel:SetSize(1280, 720)
 		-- offscreen but painted: slice 0 showed hidden/alpha-0 panels
 		-- may never load; texture is drawn on the screen entity
-		panel:SetPos(ScrW() + 10, 0)
+		panel:SetPos(0, 0)
+		panel:SetPaintedManually(true)
 		panel:SetAlpha(255)
 		panel:SetMouseInputEnabled(false)
 		panel:SetKeyboardInputEnabled(false)
@@ -130,16 +147,18 @@ if CLIENT then
 	end
 
 	function ENT:Draw()
+		-- physical model first, html as a quad on its front face;
+		-- material-override over the whole model garbles the page
+		self:DrawModel()
 		if IsValid(self.Panel) then self.Panel:UpdateHTMLTexture() end
 		if not self.Mat and IsValid(self.Panel) then
 			self.Mat = self.Panel:GetHTMLMaterial()
 		end
 		if self.Mat then
-			render.MaterialOverride(self.Mat)
-			self:DrawModel()
-			render.MaterialOverride(nil)
-		else
-			self:DrawModel()
+			render.SetMaterial(self.Mat)
+			local pos = self:GetPos() + self:GetForward() * 3
+			render.DrawQuadEasy(pos, self:GetForward(), 108, 62,
+				Color(255, 255, 255), 180)
 		end
 	end
 

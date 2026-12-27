@@ -323,14 +323,66 @@ local COMPUTER = { Type = "anim", Base = "base_anim",
 	PrintName = "gmp request computer", Category = "gmp",
 	Spawnable = true, AdminOnly = false }
 function COMPUTER:Initialize()
-	self:SetModel("models/props_lab/workspace001.mdl")
+	-- verified stock hl2 props; workspace001 was unverified/invisible
+	self:SetModel("models/props_c17/furnituretable001a.mdl")
+	self:DrawShadow(true)
 	if SERVER then
 		self:PhysicsInit(SOLID_VPHYSICS)
 		self:SetMoveType(MOVETYPE_VPHYSICS)
 		self:SetSolid(SOLID_VPHYSICS)
 		local phys = self:GetPhysicsObject()
-		if IsValid(phys) then phys:Wake() end
+		if IsValid(phys) then phys:EnableMotion(false) end
 		self:SetUseType(SIMPLE_USE)
+	else
+		self:SetRenderBounds(Vector(-70, -70, -10), Vector(70, 70, 90))
+	end
+end
+function COMPUTER:SpawnFunction(ply, tr, class)
+	if not tr.Hit then return end
+	local ent = ents.Create(class)
+	local ang = ply:EyeAngles()
+	ent:SetPos(tr.HitPos + Vector(0, 0, 2))
+	ent:SetAngles(Angle(0, ang.y + 180, 0))
+	ent:Spawn()
+	ent:Activate()
+	return ent
+end
+if CLIENT then
+	local parts = {
+		{ model = "models/props_lab/monitor02.mdl",
+		  pos = Vector(-6, 0, 42), ang = Angle(0, 90, 0) },
+		{ model = "models/props_c17/computer01_keyboard.mdl",
+		  pos = Vector(14, 0, 34), ang = Angle(0, 90, 0) },
+		{ model = "models/props_lab/harddrive02.mdl",
+		  pos = Vector(-6, 26, 34), ang = Angle(0, 90, 0) },
+	}
+	function COMPUTER:Draw()
+		self:DrawModel()
+		if not self.PartModels then
+			self.PartModels = {}
+			for i, part in ipairs(parts) do
+				local m = ClientsideModel(part.model, RENDERGROUP_OPAQUE)
+				if IsValid(m) then
+					m:SetNoDraw(true)
+					self.PartModels[i] = m
+				end
+			end
+		end
+		for i, part in ipairs(parts) do
+			local m = self.PartModels[i]
+			if IsValid(m) then
+				m:SetPos(self:LocalToWorld(part.pos))
+				m:SetAngles(self:LocalToWorldAngles(part.ang))
+				m:DrawModel()
+			end
+		end
+	end
+	function COMPUTER:OnRemove()
+		if self.PartModels then
+			for _, m in pairs(self.PartModels) do
+				if IsValid(m) then m:Remove() end
+			end
+		end
 	end
 end
 if SERVER then
