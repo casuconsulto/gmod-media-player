@@ -97,12 +97,22 @@ if CLIENT then
 		return string.format("%q", tostring(s or ""))
 	end
 
+	-- panel size matches quad aspect (tv 112x66, drawn pane any
+	-- rectangle): a fixed 1280x720 page stretched onto a non-16:9
+	-- quad distorts video and ui. width fixed, height from aspect.
+	function ENT:DesiredPanelSize()
+		local _, qw, qh = self:GetQuad()
+		local h = math.Clamp(math.Round(1280 * qh / qw), 360, 1440)
+		return 1280, h
+	end
+
 	function ENT:OpenPlayer()
 		if IsValid(self.Panel) then self.Panel:Remove() end
 		self.Mat = nil
 		self.AppliedKey = nil
+		self.LoggedTex = nil
 		local panel = vgui.Create("DHTML", GetHUDPanel())
-		panel:SetSize(1280, 720)
+		panel:SetSize(self:DesiredPanelSize())
 		-- offscreen but painted: slice 0 showed hidden/alpha-0 panels
 		-- may never load; texture is drawn on the screen entity
 		panel:SetPos(0, 0)
@@ -274,6 +284,23 @@ if CLIENT then
 
 	-- distance attenuation + per-player volume, applied 2x/sec
 	function ENT:Think()
+		if IsValid(self.Panel) then
+			local dw, dh = self:DesiredPanelSize()
+			local pw, ph = self.Panel:GetSize()
+			-- once per desired size: vgui scaling may report a
+			-- smaller actual size than requested, and resizing
+			-- against that every think would loop forever
+			local sig = dw .. "x" .. dh
+			if self.PanelSizedFor ~= sig
+				and (math.abs(pw - dw) > 2
+					or math.abs(ph - dh) > 2) then
+				self.PanelSizedFor = sig
+				GMP.Log("panel resize %dx%d -> %dx%d (quad aspect)",
+					pw, ph, dw, dh)
+				self.Panel:SetSize(dw, dh)
+				self.LoggedTex = nil
+			end
+		end
 		if IsValid(self.Panel) and self.Ready then
 			local ply = LocalPlayer()
 			local vol = GMP.Volume:GetFloat()
@@ -309,30 +336,34 @@ if CLIENT then
 			-- so double every number. entity origin is below the face;
 			-- quad at origin hangs down-left out of the frame.
 			local center, qw, qh = self:GetQuad()
-			-- html material texture is power-of-two padded: panel is
-			-- 1280x720, texture 2048x1024, page occupies top-left
-			-- 62.5% x 70.3%. mapping the full texture onto the quad
-			-- left the ui at ~60% width with black right/bottom
-			-- (oz, 2026-12-26). draw with explicit uvs cropped to
-			-- the panel rect inside the texture.
+			-- html material texture is power-of-two padded: page
+			-- occupies the top-left panel rect of a larger texture.
+			-- first fix cropped via $basetexturetransform scale and
+			-- the ui still stopped short of the quad edges (oz,
+			-- 2026-12-26) -- transform origin/composition is not
+			-- ours to guess. draw the quad as a mesh with explicit
+			-- uvs cropped to the panel rect, using the panel's
+			-- ACTUAL size (vgui scaling can shrink it below the
+			-- requested 1280 wide), so sampled region == page rect
+			-- exactly and the ui fills the quad edge to edge.
 			local u1, v1 = 1, 1
+			local pw, ph = 1280, 720
+			if IsValid(self.Panel) then pw, ph = self.Panel:GetSize() end
 			local tex = self.Mat:GetTexture("$basetexture")
 			if tex then
 				local tw, th = tex:Width(), tex:Height()
 				if tw > 0 and th > 0 then
-					u1 = math.min(1, 1280 / tw)
-					v1 = math.min(1, 720 / th)
-					if not self.LoggedTex then
-						self.LoggedTex = true
-						GMP.Log("html texture %dx%d, uv crop %.3f x %.3f",
-							tw, th, u1, v1)
+					u1 = math.min(1, pw / tw)
+					v1 = math.min(1, ph / th)
+					local sig = string.format("%dx%d/%dx%d",
+						pw, ph, tw, th)
+					if self.LoggedTex ~= sig then
+						self.LoggedTex = sig
+						GMP.Log("html panel %dx%d texture %dx%d, "
+							.. "uv crop %.3f x %.3f quad %.0fx%.0f",
+							pw, ph, tw, th, u1, v1, qw, qh)
 					end
 				end
-			end
-			if u1 < 1 or v1 < 1 then
-				local m = Matrix()
-				m:SetScale(Vector(u1, v1, 1))
-				self.Mat:SetMatrix("$basetexturetransform", m)
 			end
 			-- explicit corners from the entity's own right/up axes:
 			-- DrawQuadEasy derives quad up from the normal alone, so
@@ -342,20 +373,40 @@ if CLIENT then
 			-- screen front, hence the sign. cull disabled so
 			-- winding can't blank it in odd orientations.
 			local right, up = self:GetRight(), self:GetUp()
-			local function drawQuad(c, w, h, col)
+			-- entity right is the viewer's left facing the screen
+			-- front, hence corner order: viewer top-left first.
+			-- cull disabled so winding can't blank it in odd
+			-- orientations (physgun-placed, flat on the ground).
+			local function corners(c, w, h)
 				local hw, hh = right * (w / 2), up * (h / 2)
-				render.CullMode(MATERIAL_CULLMODE_DISABLED)
-				render.DrawQuad(c + hw + hh, c - hw + hh,
-					c - hw - hh, c + hw - hh, col)
-				render.CullMode(MATERIAL_CULLMODE_CCW)
+				return c + hw + hh, c - hw + hh,
+					c - hw - hh, c + hw - hh
 			end
 			if pane then
 				-- thin dark backing slightly larger, so the pane
 				-- reads as a surface on the wall, not a decal
-				drawQuad(center - self:GetForward() * 0.5,
-					qw + 4, qh + 4, Color(18, 18, 20))
+				render.SetColorMaterial()
+				render.CullMode(MATERIAL_CULLMODE_DISABLED)
+				local b1, b2, b3, b4 = corners(
+					center - self:GetForward() * 0.5, qw + 4, qh + 4)
+				render.DrawQuad(b1, b2, b3, b4, Color(18, 18, 20))
+				render.CullMode(MATERIAL_CULLMODE_CCW)
 			end
-			drawQuad(center, qw, qh, Color(255, 255, 255))
+			render.SetMaterial(self.Mat)
+			local tl, tr, br, bl = corners(center, qw, qh)
+			local normal = self:GetForward()
+			render.CullMode(MATERIAL_CULLMODE_DISABLED)
+			mesh.Begin(MATERIAL_QUADS, 1)
+				mesh.Position(tl) mesh.Normal(normal)
+				mesh.TexCoord(0, 0, 0) mesh.AdvanceVertex()
+				mesh.Position(tr) mesh.Normal(normal)
+				mesh.TexCoord(0, u1, 0) mesh.AdvanceVertex()
+				mesh.Position(br) mesh.Normal(normal)
+				mesh.TexCoord(0, u1, v1) mesh.AdvanceVertex()
+				mesh.Position(bl) mesh.Normal(normal)
+				mesh.TexCoord(0, 0, v1) mesh.AdvanceVertex()
+			mesh.End()
+			render.CullMode(MATERIAL_CULLMODE_CCW)
 		end
 	end
 

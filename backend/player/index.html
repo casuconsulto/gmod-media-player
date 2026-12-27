@@ -2,8 +2,8 @@
 <html><head><meta charset="utf-8"><title>gmp player</title>
 <style>
   html,body{margin:0;padding:0;background:#000;overflow:hidden;
-    width:100vw;height:100vh;font-family:system-ui,sans-serif;color:#f2f2f2}
-  video{position:fixed;inset:0;width:100vw;height:100vh;display:block;
+    width:100%;height:100%;font-family:system-ui,sans-serif;color:#f2f2f2}
+  video{position:fixed;inset:0;width:100%;height:100%;display:block;
     background:#000;object-fit:contain;z-index:0}
   /* search over playback (oz, 2026-12-26): same <video> element,
      css-shrunk to the corner, src never touched, server clock keeps
@@ -20,7 +20,7 @@
   /* keep the selected pane clear of the pip corner */
   body.pip .pane img{width:82%}
   body.pip .split{padding-bottom:6vw;box-sizing:border-box}
-  #overlay{position:fixed;inset:0;width:100vw;height:100vh;display:none;
+  #overlay{position:fixed;inset:0;display:none;
     z-index:1;
     flex-direction:column;background:#101014;padding:3.75vw 5.00vw;
     box-sizing:border-box}
@@ -51,7 +51,8 @@
      row height 6.25vw = 11.1% of 56.25vw viewport height; lua
      look-to-select geometry mirrors header 22.3% + rows 11.1%. */
   .split{display:flex;gap:3.00vw;flex:1;min-height:0;width:100%}
-  .results{width:55%;flex:none;min-height:0;overflow:hidden}
+  .results{width:55%;flex:none;min-height:0;overflow:hidden;
+    position:relative}
   .result{display:flex;gap:1.25vw;align-items:center;height:6.25vw;
     box-sizing:border-box;padding:0 1.25vw;
     border:0.23vw solid transparent;border-radius:0.62vw;font-size:2.19vw}
@@ -60,6 +61,11 @@
     text-overflow:ellipsis}
   .result .rm{flex:none;color:#b8b8c0;font-size:1.72vw}
   .result.sel{border-color:#f2f2f2;background:#f2f2f2;color:#101014}
+  .scrollhint{position:absolute;right:0;z-index:2;background:#101014;
+    font-size:1.56vw;color:#b8b8c0;padding:0.16vw 0.94vw;
+    text-transform:lowercase}
+  .scrollhint.up{top:0}
+  .scrollhint.down{bottom:0}
   .result.sel .rm{color:#33333a}
   .pane{flex:1;min-width:0;display:flex;flex-direction:column}
   .pane img{width:100%;aspect-ratio:16/9;object-fit:cover;
@@ -194,14 +200,33 @@ function renderSearching(st) {
     var cur = results[sel] || {};
     var curMeta = [cur.channel, cur.duration ? fmtDur(cur.duration) : ""]
       .filter(Boolean).join(" · ");
+    // scrolling window: 6 visible rows, lua owns window_start and
+    // clamps the highlight at both ends; fall back to deriving a
+    // window that contains the highlight if lua didn't send one.
+    var VIS = 6;
+    var start = (typeof st.window_start === "number")
+      ? st.window_start : Math.max(0, Math.min(sel - VIS + 1,
+          results.length - VIS));
+    start = Math.max(0, Math.min(start,
+      Math.max(0, results.length - VIS)));
+    if (sel < start) start = sel;
+    if (sel >= start + VIS) start = sel - VIS + 1;
+    var moreAbove = start > 0;
+    var moreBelow = start + VIS < results.length;
     body = '<div class="split"><div class="results">' +
-      results.slice(0, 6).map(function (r, i) {
+      (moreAbove ? '<div class="scrollhint up">▲ ' + start +
+        " more above</div>" : "") +
+      results.slice(start, start + VIS).map(function (r, j) {
+        var i = start + j;
         return '<div class="result' + (i === sel ? " sel" : "") + '">' +
           '<div class="mark">' + (i === sel ? "▶" : "") + "</div>" +
           '<div class="rt">' + esc(r.title) + "</div>" +
           '<div class="rm">' +
           esc(r.duration ? fmtDur(r.duration) : "") + "</div></div>";
-      }).join("") + "</div>" +
+      }).join("") +
+      (moreBelow ? '<div class="scrollhint down">▼ ' +
+        (results.length - start - VIS) + " more below</div>" : "") +
+      "</div>" +
       '<div class="pane">' +
       (thumbUrl(cur)
         ? '<img alt="" src="' + esc(thumbUrl(cur)) +
@@ -217,7 +242,12 @@ function renderSearching(st) {
     (st.phase === "results"
       ? "look at a result · e queues " + (st.now ? "next" : "it") +
         " · wheel scrolls · esc/tab " +
-        (st.now ? "back to video" : "closes")
+        (st.now ? "back to video" : "closes") +
+        (results.length
+          ? " · " + (sel + 1) + "/" + results.length +
+            (sel >= results.length - 1 && results.length > 6
+              ? " · end of list" : "")
+          : "")
       : "typing at the computer · enter submits · ctrl+v pastes · enter on empty uses clipboard · esc/tab " +
         (st.now ? "back to video" : "pauses") + ", e resumes") +
     "</div>" +
@@ -342,7 +372,7 @@ window.gmpPlayer = {
   report: function () { emit("report", snapshot()); }
 };
 emit("ready", { userAgent: navigator.userAgent,
-  features: ["showState", "searching", "loading", "selected-pane", "pip"],
+  features: ["showState", "searching", "loading", "selected-pane", "pip", "scroll-window"],
   viewport: window.innerWidth + "x" + window.innerHeight,
   dpr: window.devicePixelRatio || 1 });
 
@@ -357,13 +387,27 @@ if (demo) {
         paused: false },
       next_loading: { title: "queued thing", stage: "fetching",
         progress: 0.42 },
-      selected: 1, results: [
+      selected: 8, window_start: 3, results: [
         { title: "Rick Astley - Never Gonna Give You Up (Official Video)",
           duration: 214, channel: "Rick Astley", video_id: "dQw4w9WgXcQ" },
         { title: "Never Gonna Give You Up (2022 Remaster)",
           duration: 214, channel: "Rick Astley", video_id: "dQw4w9WgXcQ" },
         { title: "Rick Astley - Never Gonna Give You Up (Karaoke)",
-          duration: 253, channel: "Sing King", video_id: "dQw4w9WgXcQ" } ] },
+          duration: 253, channel: "Sing King", video_id: "dQw4w9WgXcQ" },
+        { title: "result four", duration: 100, channel: "demo",
+          video_id: "dQw4w9WgXcQ" },
+        { title: "result five", duration: 100, channel: "demo",
+          video_id: "dQw4w9WgXcQ" },
+        { title: "result six", duration: 100, channel: "demo",
+          video_id: "dQw4w9WgXcQ" },
+        { title: "result seven", duration: 100, channel: "demo",
+          video_id: "dQw4w9WgXcQ" },
+        { title: "result eight", duration: 100, channel: "demo",
+          video_id: "dQw4w9WgXcQ" },
+        { title: "result nine", duration: 100, channel: "demo",
+          video_id: "dQw4w9WgXcQ" },
+        { title: "result ten", duration: 100, channel: "demo",
+          video_id: "dQw4w9WgXcQ" } ] },
     loading: { mode: "loading", stage: "fetching", progress: 0.42,
       title: "Rick Astley - Never Gonna Give You Up (Official Video)",
       requester: "oz",

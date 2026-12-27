@@ -32,7 +32,7 @@ function GMP.Base() return GMP.NormalizeBase(GMP.Backend:GetString()) end
 function GMP.Log(fmt, ...) MsgN(string.format("[gmp] " .. fmt, ...)) end
 -- bump on every lua change: dev-fetch freshness is otherwise unprovable
 -- from a console paste (stale lua = identical symptoms to live bugs)
-GMP.LuaVersion = "2026-12-26-frozen1"
+GMP.LuaVersion = "2026-12-26-scrollfill1"
 GMP.Log("lua version %s realm=%s", GMP.LuaVersion,
 	CLIENT and "client" or "server")
 
@@ -366,13 +366,30 @@ if CLIENT then
 	GMP.TVQueueSelected = function()
 		if GMP.TV then queueResult(GMP.TV.selected or 0) end
 	end
+	-- scrolling window (oz, 2026-12-26): 6 rows visible, highlight
+	-- clamped at both ends, window shifts only when the highlight
+	-- would leave it -- wheel past the last visible row scrolls the
+	-- list instead of highlighting a row that is not on the tv.
+	-- window_start rides in the tv state so the page renders exactly
+	-- the rows look-hover maps to.
+	GMP.TVVisibleRows = 6
 	GMP.TVSetSelected = function(i)
 		if not GMP.TV or not GMP.TV.results or #GMP.TV.results == 0 then
 			return
 		end
 		local sel = math.Clamp(i, 0, #GMP.TV.results - 1)
-		if sel == GMP.TV.selected then return end
+		local start = GMP.TV.window_start or 0
+		if sel < start then start = sel end
+		if sel >= start + GMP.TVVisibleRows then
+			start = sel - GMP.TVVisibleRows + 1
+		end
+		start = math.Clamp(start, 0,
+			math.max(0, #GMP.TV.results - GMP.TVVisibleRows))
+		if sel == GMP.TV.selected and start == GMP.TV.window_start then
+			return
+		end
 		GMP.TV.selected = sel
+		GMP.TV.window_start = start
 		GMP.PushTV()
 	end
 	-- escape drops out of typing and returns the tv to full video
@@ -401,7 +418,7 @@ if CLIENT then
 			GMP.Log("capture resumed, query: %q", GMP.TV.query or "")
 		else
 			GMP.TV = { mode = "searching", phase = "typing", query = "",
-				results = {}, selected = 0, searching = false }
+				results = {}, selected = 0, window_start = 0, searching = false }
 			GMP.Log("capture started: type, enter submits, esc pauses")
 		end
 		seedKeys()
@@ -438,11 +455,14 @@ if CLIENT then
 		GMP.TV.searching = false
 		if data.error then
 			GMP.TV.results = {}
+			GMP.TV.selected = 0
+			GMP.TV.window_start = 0
 			GMP.TV.error = data.error
 			GMP.Log("search error: %s", tostring(data.error))
 		else
 			GMP.TV.results = data
 			GMP.TV.selected = 0
+			GMP.TV.window_start = 0
 			GMP.TV.error = nil
 			GMP.Log("search results: %d", #data)
 		end
@@ -704,16 +724,19 @@ if CLIENT then
 		if not GMP.TV or not GMP.TV.results or #GMP.TV.results == 0 then
 			return nil
 		end
-		local ent, _, up, _, qh = tvLookQuad()
+		local ent, _, up, qw, qh = tvLookQuad()
 		if not ent then return nil end
-		local v = 0.5 - up / qh -- 0 top, 1 bottom
-		-- header ~22.3% of height, rows 11.1% each, 6 shown;
-		-- mirrors player/index.html layout
-		local row = math.floor((v - 0.223) / 0.111)
-		if row < 0 or row >= math.min(6, #GMP.TV.results) then
+		-- page layout is vw-based: header ~12.54vw, rows 6.25vw,
+		-- 6 shown. measure aim in vw (quad height in vw units) so
+		-- the mapping holds at any pane aspect, not just 16:9.
+		local vvw = (0.5 - up / qh) * (qh / qw * 100)
+		local row = math.floor((vvw - 12.54) / 6.25)
+		if row < 0 or row >= math.min(GMP.TVVisibleRows,
+			#GMP.TV.results) then
 			return nil
 		end
-		return row
+		-- visible row -> absolute result index via the window
+		return (GMP.TV.window_start or 0) + row
 	end
 	local useWasDown = false
 	local lastLookRow = nil
@@ -1111,10 +1134,36 @@ if CLIENT then
 		end)
 end
 
+local function ensureDrawToolMenu(tool)
+	if not CLIENT or GMP.DrawToolMenuHooked then return end
+	GMP.DrawToolMenuHooked = true
+	-- menu option must be added from PopulateToolMenu: the spawnmenu
+	-- rebuilds its option table there, so an option added at
+	-- autorun/dev-fetch time is wiped or never built into the panel
+	-- (oz, 2026-12-26: no gmp category in the tools menu). hook
+	-- re-adds on every populate; if the menu was already built
+	-- before dev-fetch delivered this file, reload it once so the
+	-- hook fires now.
+	hook.Add("PopulateToolMenu", "gmp_draw_screen_menu", function()
+		spawnmenu.AddToolMenuOption("Main", "gmp", "gmp_draw_screen",
+			"draw screen", "gmod_toolmode gmp_draw_screen",
+			"gmp_draw_screen", tool.BuildCPanel)
+		GMP.Log("draw screen menu option added "
+			.. "(Main > gmp > draw screen)")
+	end)
+	timer.Simple(1, function()
+		GMP.Log("reloading spawnmenu so the gmp tool category appears")
+		RunConsoleCommand("spawnmenu_reload")
+	end)
+end
+
 local function registerDrawTool()
 	local stored = weapons.GetStored("gmod_tool")
 	if not stored or not stored.Tool then return false end
-	if stored.Tool.gmp_draw_screen then return true end
+	if stored.Tool.gmp_draw_screen then
+		ensureDrawToolMenu(stored.Tool.gmp_draw_screen)
+		return true
+	end
 	-- inherit ToolObj methods from an existing tool object; ToolObj
 	-- itself is nil after stools load
 	local base
@@ -1188,12 +1237,7 @@ local function registerDrawTool()
 		end
 	end
 	stored.Tool.gmp_draw_screen = TOOL
-	if CLIENT and not GMP.DrawToolMenuAdded then
-		GMP.DrawToolMenuAdded = true
-		spawnmenu.AddToolMenuOption("Main", "gmp", "gmp_draw_screen",
-			"draw screen", "gmod_toolmode gmp_draw_screen",
-			"gmp_draw_screen", TOOL.BuildCPanel)
-	end
+	ensureDrawToolMenu(TOOL)
 	GMP.Log("draw screen tool registered realm=%s",
 		CLIENT and "client" or "server")
 	return true

@@ -268,7 +268,7 @@ func TestPlayerPageEmbedded(t *testing.T) {
 		t.Fatalf("player page status %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"showState", "100vw", "object-fit:contain", "features", "selected-pane", "thumbUrl", "hqdefault", "pip", "setPip", "next_loading", "queues "} {
+	for _, want := range []string{"showState", "inset:0", "object-fit:contain", "scroll-window", "window_start", "features", "selected-pane", "thumbUrl", "hqdefault", "pip", "setPip", "next_loading", "queues "} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("player page missing %q", want)
 		}
