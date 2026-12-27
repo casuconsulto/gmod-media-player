@@ -1,0 +1,278 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+func parseURL(raw string) (*url.URL, error) { return url.Parse(raw) }
+
+type Metadata struct {
+	Title       string
+	Duration    float64
+	Thumbnail   string
+	ApproxBytes int64
+}
+
+type SearchResult struct {
+	VideoID   string  `json:"video_id"`
+	Title     string  `json:"title"`
+	Duration  float64 `json:"duration"`
+	Thumbnail string  `json:"thumbnail"`
+	Channel   string  `json:"channel"`
+}
+
+// Fetcher is the source adapter seam. slice 1: youtube via yt-dlp.
+// tests inject a fake; jellyfin lands behind the same shape later.
+type Fetcher interface {
+	Metadata(videoID string) (*Metadata, error)
+	// Fetch downloads + remuxes to dest (webm vp9/opus preferred,
+	// vp8/vorbis fallback, transcode only if neither exists).
+	// progress reports ("fetching"|"remuxing", 0..1).
+	Fetch(videoID string, quality int, dest string, progress func(string, float64)) error
+	Search(query string, limit int) ([]SearchResult, error)
+}
+
+type YtdlpFetcher struct {
+	Ytdlp  string
+	Ffmpeg string
+}
+
+func watchURL(videoID string) string {
+	return "https://www.youtube.com/watch?v=" + videoID
+}
+
+// run argv, never a shell. videoID is regex-validated before it gets here.
+func (f *YtdlpFetcher) run(args ...string) ([]byte, error) {
+	cmd := exec.Command(f.Ytdlp, args...)
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return nil, classifyYtdlpError(string(ee.Stderr))
+		}
+		return nil, err
+	}
+	return out, nil
+}
+
+func classifyYtdlpError(stderr string) error {
+	low := strings.ToLower(stderr)
+	switch {
+	case strings.Contains(low, "private video"):
+		return typed("private", "video is private")
+	case strings.Contains(low, "age") && strings.Contains(low, "confirm"):
+		return typed("unavailable", "age-gated; backend carries no logged-in session")
+	case strings.Contains(low, "members-only"), strings.Contains(low, "join this channel"):
+		return typed("unavailable", "members-only video")
+	case strings.Contains(low, "not available in your country"),
+		strings.Contains(low, "blocked it in your country"):
+		return typed("unavailable", "region-locked")
+	case strings.Contains(low, "video unavailable"), strings.Contains(low, "removed"),
+		strings.Contains(low, "does not exist"):
+		return typed("unavailable", "video unavailable")
+	default:
+		lines := strings.Split(strings.TrimSpace(stderr), "\n")
+		return typed("unavailable", "yt-dlp: %s", lines[len(lines)-1])
+	}
+}
+
+type ytdlpInfo struct {
+	Title     string  `json:"title"`
+	Duration  float64 `json:"duration"`
+	Thumbnail string  `json:"thumbnail"`
+	Formats   []struct {
+		FormatID string `json:"format_id"`
+		Height   int    `json:"height"`
+		Vcodec   string `json:"vcodec"`
+		Acodec   string `json:"acodec"`
+		Filesize int64  `json:"filesize"`
+		Approx   int64  `json:"filesize_approx"`
+	} `json:"formats"`
+}
+
+func (f *YtdlpFetcher) Metadata(videoID string) (*Metadata, error) {
+	out, err := f.run("-J", "--no-playlist", "--no-warnings", watchURL(videoID))
+	if err != nil {
+		return nil, err
+	}
+	var info ytdlpInfo
+	if json.Unmarshal(out, &info) != nil {
+		return nil, typed("unavailable", "could not parse yt-dlp metadata")
+	}
+	m := &Metadata{Title: info.Title, Duration: info.Duration, Thumbnail: info.Thumbnail}
+	// rough size estimate from the largest format at/under 720p
+	for _, fm := range info.Formats {
+		sz := fm.Filesize
+		if sz == 0 {
+			sz = fm.Approx
+		}
+		if fm.Height <= 720 && sz > m.ApproxBytes {
+			m.ApproxBytes = sz
+		}
+	}
+	return m, nil
+}
+
+// formatSelector: vp9+opus, then vp8+vorbis, then any webm, then best
+// (which may be h264 and will need the transcode path).
+func formatSelector(quality int) string {
+	return fmt.Sprintf(
+		"bestvideo[height<=%d][vcodec^=vp9]+bestaudio[acodec^=opus]/"+
+			"bestvideo[height<=%d][vcodec^=vp8]+bestaudio[acodec^=vorbis]/"+
+			"best[height<=%d][ext=webm]/bestvideo[height<=%d]+bestaudio/best[height<=%d]",
+		quality, quality, quality, quality, quality)
+}
+
+func (f *YtdlpFetcher) Fetch(videoID string, quality int, dest string,
+	progress func(string, float64)) error {
+	dir := filepath.Dir(dest)
+	tmp := filepath.Join(dir, videoID+".download.%(ext)s")
+	// clean leftovers from a crashed job
+	if matches, _ := filepath.Glob(filepath.Join(dir, videoID+".download.*")); matches != nil {
+		for _, m := range matches {
+			_ = os.Remove(m)
+		}
+	}
+	args := []string{
+		"--no-playlist", "--no-warnings", "--newline",
+		"-f", formatSelector(quality),
+		"--merge-output-format", "webm",
+		"--progress-template", "download:%(progress._percent_str)s",
+		"-o", tmp,
+		watchURL(videoID),
+	}
+	cmd := exec.Command(f.Ytdlp, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	sc := bufio.NewScanner(stdout)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, "download:") {
+			pct := strings.TrimSuffix(strings.TrimSpace(
+				strings.TrimPrefix(line, "download:")), "%")
+			if v, err := strconv.ParseFloat(pct, 64); err == nil {
+				progress("fetching", v/100)
+			}
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		return classifyYtdlpError(stderr.String())
+	}
+
+	matches, _ := filepath.Glob(filepath.Join(dir, videoID+".download.*"))
+	if len(matches) == 0 {
+		return typed("unavailable", "download produced no file")
+	}
+	downloaded := matches[0]
+	defer os.Remove(downloaded)
+
+	progress("remuxing", 0)
+	return f.remuxOrTranscode(downloaded, dest)
+}
+
+// remuxOrTranscode: stream-copy when codecs are already stock-safe
+// (vp9/vp8 + opus/vorbis), else transcode to vp9+opus (slow, labeled
+// by job state remuxing either way; queue ui copy distinguishes later).
+func (f *YtdlpFetcher) remuxOrTranscode(src, dest string) error {
+	codecs, err := probeCodecs(f.Ffmpeg, src)
+	if err != nil {
+		return err
+	}
+	videoOK := codecs["video"] == "vp9" || codecs["video"] == "vp8"
+	audioOK := codecs["audio"] == "opus" || codecs["audio"] == "vorbis" || codecs["audio"] == ""
+	var args []string
+	if videoOK && audioOK {
+		args = []string{"-y", "-i", src, "-c", "copy", "-f", "webm", dest}
+	} else {
+		args = []string{"-y", "-i", src,
+			"-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32",
+			"-deadline", "realtime", "-cpu-used", "8",
+			"-c:a", "libopus", "-b:a", "128k", "-f", "webm", dest}
+	}
+	cmd := exec.Command(f.Ffmpeg, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		return typed("unavailable", "ffmpeg: %s", lines[len(lines)-1])
+	}
+	return nil
+}
+
+func probeCodecs(ffmpeg, src string) (map[string]string, error) {
+	ffprobe := strings.Replace(filepath.Base(ffmpeg), "ffmpeg", "ffprobe", 1)
+	if dir := filepath.Dir(ffmpeg); dir != "." {
+		ffprobe = filepath.Join(dir, ffprobe)
+	}
+	out, err := exec.Command(ffprobe, "-v", "error",
+		"-show_entries", "stream=codec_type,codec_name",
+		"-of", "json", src).Output()
+	if err != nil {
+		return nil, typed("unavailable", "ffprobe failed on download")
+	}
+	var probe struct {
+		Streams []struct {
+			CodecType string `json:"codec_type"`
+			CodecName string `json:"codec_name"`
+		} `json:"streams"`
+	}
+	if json.Unmarshal(out, &probe) != nil {
+		return nil, typed("unavailable", "could not parse ffprobe output")
+	}
+	codecs := map[string]string{}
+	for _, st := range probe.Streams {
+		if _, seen := codecs[st.CodecType]; !seen {
+			codecs[st.CodecType] = st.CodecName
+		}
+	}
+	return codecs, nil
+}
+
+func (f *YtdlpFetcher) Search(query string, limit int) ([]SearchResult, error) {
+	out, err := f.run("-J", "--flat-playlist", "--no-warnings",
+		fmt.Sprintf("ytsearch%d:%s", limit, query))
+	if err != nil {
+		return nil, err
+	}
+	var info struct {
+		Entries []struct {
+			ID        string  `json:"id"`
+			Title     string  `json:"title"`
+			Duration  float64 `json:"duration"`
+			Thumbnail string  `json:"thumbnail"`
+			Channel   string  `json:"channel"`
+			Uploader  string  `json:"uploader"`
+		} `json:"entries"`
+	}
+	if json.Unmarshal(out, &info) != nil {
+		return nil, typed("unavailable", "could not parse search results")
+	}
+	results := make([]SearchResult, 0, len(info.Entries))
+	for _, e := range info.Entries {
+		if !videoIDRe.MatchString(e.ID) {
+			continue
+		}
+		ch := e.Channel
+		if ch == "" {
+			ch = e.Uploader
+		}
+		results = append(results, SearchResult{
+			VideoID: e.ID, Title: e.Title, Duration: e.Duration,
+			Thumbnail: e.Thumbnail, Channel: ch,
+		})
+	}
+	return results, nil
+}
