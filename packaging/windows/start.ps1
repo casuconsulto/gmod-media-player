@@ -9,9 +9,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
-# self-update: check the github release manifest, swap binary + player
-# in place, preserving secret.txt / cache / tools. any failure keeps the
-# current binary and startup continues. -NoUpdate skips the check.
+# self-update: check the github release manifest, install every zip
+# file in place, preserving secret.txt / jellyfin.json / cache / tools.
+# any failure keeps the current binary and startup continues. -NoUpdate skips the check.
 # a staged start.ps1.new from a previous update is swapped in first and
 # the script re-invokes itself once.
 $newStart = Join-Path $root 'start.ps1.new'
@@ -26,7 +26,10 @@ if (-not $NoUpdate) {
         $localVersion = if (Test-Path $versionFile) { (Get-Content $versionFile -Raw).Trim() } else { 'unknown' }
         $manifestUrl = 'https://github.com/casuconsulto/gmod-media-player/releases/latest/download/update.json'
         $manifest = Invoke-RestMethod -Uri $manifestUrl -TimeoutSec 15
-        if ($manifest.version -and $manifest.version -ne $localVersion) {
+        # also reinstall when jellyfin.example.json is missing: copies
+        # updated by the old fixed swap list never received new files.
+        $missingExample = -not (Test-Path (Join-Path $root 'jellyfin.example.json'))
+        if ($manifest.version -and ($manifest.version -ne $localVersion -or $missingExample)) {
             Write-Host "update available: $localVersion -> $($manifest.version), downloading..."
             $tmpZip = Join-Path $env:TEMP 'gmp-backend-windows.zip'
             Invoke-WebRequest -Uri $manifest.zip_url -OutFile $tmpZip -TimeoutSec 300
@@ -39,12 +42,24 @@ if (-not $NoUpdate) {
             $oldExe = Join-Path $root 'gmpd.exe.old'
             if (Test-Path $oldExe) { Remove-Item $oldExe -Force }
             if (Test-Path (Join-Path $root 'gmpd.exe')) { Move-Item (Join-Path $root 'gmpd.exe') $oldExe -Force }
-            Copy-Item (Join-Path $inner 'gmpd.exe') (Join-Path $root 'gmpd.exe') -Force
-            Copy-Item (Join-Path $inner 'player\index.html') (Join-Path $root 'player\index.html') -Force
-            Copy-Item (Join-Path $inner 'install-deps.ps1') (Join-Path $root 'install-deps.ps1') -Force
-            Copy-Item (Join-Path $inner 'README.md') (Join-Path $root 'README.md') -Force
-            Copy-Item (Join-Path $inner 'version.txt') $versionFile -Force
-            Copy-Item (Join-Path $inner 'start.ps1') $newStart -Force
+            # install every file in the zip, including files added in
+            # newer releases, except local state that must survive:
+            # secret.txt, jellyfin.json, cache\, tools\. start.ps1 is
+            # staged as start.ps1.new and swapped on next run.
+            $preserve = @('secret.txt', 'jellyfin.json')
+            Get-ChildItem $inner -Recurse -File | ForEach-Object {
+                $rel = $_.FullName.Substring($inner.Length).TrimStart('\')
+                if ($preserve -contains $rel) { return }
+                if ($rel -like 'cache\*' -or $rel -like 'tools\*') { return }
+                if ($rel -eq 'start.ps1') {
+                    Copy-Item $_.FullName $newStart -Force
+                    return
+                }
+                $dest = Join-Path $root $rel
+                $destDir = Split-Path -Parent $dest
+                if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+                Copy-Item $_.FullName $dest -Force
+            }
             Write-Host "updated to $($manifest.version); start.ps1 refreshes on next run"
         } else {
             Write-Host "backend version $localVersion (current)"
