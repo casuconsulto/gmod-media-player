@@ -32,7 +32,7 @@ function GMP.Base() return GMP.NormalizeBase(GMP.Backend:GetString()) end
 function GMP.Log(fmt, ...) MsgN(string.format("[gmp] " .. fmt, ...)) end
 -- bump on every lua change: dev-fetch freshness is otherwise unprovable
 -- from a console paste (stale lua = identical symptoms to live bugs)
-GMP.LuaVersion = "2026-12-26-scrollfill1"
+GMP.LuaVersion = "2026-12-26-cullfix1"
 GMP.Log("lua version %s realm=%s", GMP.LuaVersion,
 	CLIENT and "client" or "server")
 
@@ -1134,6 +1134,14 @@ if CLIENT then
 		end)
 end
 
+if CLIENT then
+	concommand.Add("gmp_equip_draw_screen", function()
+		RunConsoleCommand("gmod_toolmode", "gmp_draw_screen")
+		RunConsoleCommand("use", "gmod_tool")
+		GMP.Log("draw screen tool equipped via menu")
+	end)
+end
+
 local function ensureDrawToolMenu(tool)
 	if not CLIENT or GMP.DrawToolMenuHooked then return end
 	GMP.DrawToolMenuHooked = true
@@ -1145,8 +1153,11 @@ local function ensureDrawToolMenu(tool)
 	-- before dev-fetch delivered this file, reload it once so the
 	-- hook fires now.
 	hook.Add("PopulateToolMenu", "gmp_draw_screen_menu", function()
+		-- command is our own concommand, not bare gmod_toolmode:
+		-- menu click set the mode but never equipped the toolgun
+		-- (oz, 2026-12-26, had to console it manually)
 		spawnmenu.AddToolMenuOption("Main", "gmp", "gmp_draw_screen",
-			"draw screen", "gmod_toolmode gmp_draw_screen",
+			"draw screen", "gmp_equip_draw_screen",
 			"gmp_draw_screen", tool.BuildCPanel)
 		GMP.Log("draw screen menu option added "
 			.. "(Main > gmp > draw screen)")
@@ -1173,7 +1184,7 @@ local function registerDrawTool()
 	TOOL.Mode = "gmp_draw_screen"
 	TOOL.Category = "gmp"
 	TOOL.Name = "#tool.gmp_draw_screen.name"
-	TOOL.Command = nil
+	TOOL.Command = "gmod_toolmode gmp_draw_screen"
 	TOOL.ConfigName = "gmp_draw_screen"
 	TOOL.ClientConVar = {}
 	TOOL.LeftClickAutomatic = false

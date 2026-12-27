@@ -318,7 +318,7 @@ if CLIENT then
 		return true
 	end
 
-	function ENT:Draw()
+	function ENT:DrawInner()
 		-- physical model first (tv only; drawn pane is frameless),
 		-- html as a quad on its front face; material-override over
 		-- the whole model garbles the page
@@ -386,17 +386,20 @@ if CLIENT then
 				-- thin dark backing slightly larger, so the pane
 				-- reads as a surface on the wall, not a decal
 				render.SetColorMaterial()
-				render.CullMode(MATERIAL_CULLMODE_DISABLED)
 				local b1, b2, b3, b4 = corners(
 					center - self:GetForward() * 0.5, qw + 4, qh + 4)
+				-- both windings instead of render.CullMode: the
+				-- disable enum is MATERIAL_CULLMODE_NONE, added
+				-- recently and nil on oz's build -- calling
+				-- CullMode(nil) errored every frame (500+ errors,
+				-- achievement earned, 2026-12-26)
 				render.DrawQuad(b1, b2, b3, b4, Color(18, 18, 20))
-				render.CullMode(MATERIAL_CULLMODE_CCW)
+				render.DrawQuad(b4, b3, b2, b1, Color(18, 18, 20))
 			end
 			render.SetMaterial(self.Mat)
 			local tl, tr, br, bl = corners(center, qw, qh)
 			local normal = self:GetForward()
-			render.CullMode(MATERIAL_CULLMODE_DISABLED)
-			mesh.Begin(MATERIAL_QUADS, 1)
+			mesh.Begin(MATERIAL_QUADS, 2)
 				mesh.Position(tl) mesh.Normal(normal)
 				mesh.TexCoord(0, 0, 0) mesh.AdvanceVertex()
 				mesh.Position(tr) mesh.Normal(normal)
@@ -405,8 +408,27 @@ if CLIENT then
 				mesh.TexCoord(0, u1, v1) mesh.AdvanceVertex()
 				mesh.Position(bl) mesh.Normal(normal)
 				mesh.TexCoord(0, 0, v1) mesh.AdvanceVertex()
+				-- reversed winding twin: visible from behind too,
+				-- no CullMode enum needed
+				mesh.Position(bl) mesh.Normal(normal)
+				mesh.TexCoord(0, 0, v1) mesh.AdvanceVertex()
+				mesh.Position(br) mesh.Normal(normal)
+				mesh.TexCoord(0, u1, v1) mesh.AdvanceVertex()
+				mesh.Position(tr) mesh.Normal(normal)
+				mesh.TexCoord(0, u1, 0) mesh.AdvanceVertex()
+				mesh.Position(tl) mesh.Normal(normal)
+				mesh.TexCoord(0, 0, 0) mesh.AdvanceVertex()
 			mesh.End()
-			render.CullMode(MATERIAL_CULLMODE_CCW)
+		end
+	end
+
+	-- one bad frame must not spam: pcall, log first error only
+	function ENT:Draw()
+		local ok, err = pcall(self.DrawInner, self)
+		if not ok and not self.DrawErrLogged then
+			self.DrawErrLogged = true
+			GMP.Log("screen draw error (further suppressed): %s",
+				tostring(err))
 		end
 	end
 
