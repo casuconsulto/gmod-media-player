@@ -348,13 +348,15 @@ function COMPUTER:SpawnFunction(ply, tr, class)
 	return ent
 end
 if CLIENT then
+	-- hl2 props face +x natively, same as the entity, so yaw 0 puts the
+	-- monitor screen toward whoever walks up. placement is by model
+	-- bounds at runtime (obb), not guessed offsets: each part's footprint
+	-- center lands at (dx, dy) in entity space, its bottom on the
+	-- tabletop (entity obb top). dx forward, dy left.
 	local parts = {
-		{ model = "models/props_lab/monitor02.mdl",
-		  pos = Vector(-6, 0, 42), ang = Angle(0, 90, 0) },
-		{ model = "models/props_c17/computer01_keyboard.mdl",
-		  pos = Vector(14, 0, 34), ang = Angle(0, 90, 0) },
-		{ model = "models/props_lab/harddrive02.mdl",
-		  pos = Vector(-6, 26, 34), ang = Angle(0, 90, 0) },
+		{ model = "models/props_lab/monitor02.mdl", dx = -8, dy = 0 },
+		{ model = "models/props_c17/computer01_keyboard.mdl", dx = 11, dy = 0 },
+		{ model = "models/props_lab/harddrive02.mdl", dx = -8, dy = -20 },
 	}
 	function COMPUTER:Draw()
 		self:DrawModel()
@@ -368,11 +370,18 @@ if CLIENT then
 				end
 			end
 		end
+		local tableTop = self:OBBMaxs().z
 		for i, part in ipairs(parts) do
 			local m = self.PartModels[i]
 			if IsValid(m) then
-				m:SetPos(self:LocalToWorld(part.pos))
-				m:SetAngles(self:LocalToWorldAngles(part.ang))
+				if not part.offset then
+					local mins, maxs = m:OBBMins(), m:OBBMaxs()
+					local cx, cy = (mins.x + maxs.x) / 2, (mins.y + maxs.y) / 2
+					part.offset = Vector(part.dx - cx, part.dy - cy,
+						tableTop - mins.z + 0.1)
+				end
+				m:SetPos(self:LocalToWorld(part.offset))
+				m:SetAngles(self:LocalToWorldAngles(Angle(0, 0, 0)))
 				m:DrawModel()
 			end
 		end
