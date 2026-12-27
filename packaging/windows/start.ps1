@@ -111,5 +111,10 @@ if ($generated -or $ShowSecret) {
     Write-Host '  gmp_secret <value in secret.txt; rerun start.ps1 -ShowSecret to print it>'
 }
 Write-Host ''
+if (Test-Path (Join-Path $root 'jellyfin.json')) {
+    Write-Host 'jellyfin: jellyfin.json found, library shelves enabled'
+} else {
+    Write-Host 'jellyfin: copy jellyfin.example.json to jellyfin.json and paste your api key to enable library shelves'
+}
 Write-Host "backend starting on 127.0.0.1:$BackendPort (ctrl+c to stop)"
 & (Join-Path $root 'gmpd.exe')

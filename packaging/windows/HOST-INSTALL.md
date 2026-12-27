@@ -67,3 +67,17 @@ rename it back and run `start.ps1 -NoUpdate`.
   domain + cert) — named, not solved here.
 - no logged-in youtube session: age-gated/members-only videos fail
   with a typed error in the queue.
+
+## jellyfin library (slice 2)
+
+1. in jellyfin: dashboard -> api keys -> create a key for gmp.
+2. copy `jellyfin.example.json` to `jellyfin.json` in this folder,
+   set `url` (same machine: `http://127.0.0.1:8096`) and paste the
+   key as `api_key`. the key stays on this machine; gmod clients
+   never see it.
+3. restart `start.ps1` — it prints whether jellyfin.json was found.
+4. in gmod: entities -> gmp -> gmp library shelf (fills itself from
+   your first library; use it to cycle libraries), or gmp library
+   room for shelves + screen + computer together. use a case once
+   to inspect it on the tv, again to insert/play, again while it
+   plays to return it to the shelf (stops).

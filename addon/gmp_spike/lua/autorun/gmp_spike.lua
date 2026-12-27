@@ -1328,3 +1328,393 @@ if not registerDrawTool() then
 		end
 	end)
 end
+
+-- slice 2: jellyfin library as a place (oz, 2026-12-26). shelves and
+-- cases are generated furniture usable in any map, themed around the
+-- library level; the room kit is the first form of that level.
+-- posters are image files cached client-side, drawn as materials --
+-- never one DHTML panel per case. case cap bounds fps cost.
+GMP.LuaVersion = "2026-12-26-jellyfin1"
+local CASE_CAP = 48
+if SERVER then
+	util.AddNetworkString("gmp_inspect")
+	local function backendCall2(method, path, body, onOk, onFail)
+		local base = GMP.Base()
+		if base == "" then if onFail then onFail("gmp_backend is not set") end return end
+		HTTP({ url = base .. path, method = method,
+			headers = { Authorization = "Bearer " .. GMP.Secret:GetString() },
+			type = "application/json",
+			body = body and util.TableToJSON(body) or "",
+			success = function(code, resp)
+				local data = util.JSONToTable(resp or "")
+				if code >= 200 and code < 300 and data then
+					if onOk then onOk(data) end
+				elseif onFail then
+					onFail((data and (data.message or data.error)) or ("backend http " .. code))
+				end
+			end,
+			failed = function(err)
+				if onFail then onFail("backend unreachable: " .. tostring(err)) end
+			end })
+	end
+	GMP.BackendCall = backendCall2
+
+	function GMP.QueueJellyfin(itemId, title, ply)
+		local item = { title = title or itemId, state = "resolving",
+			progress = 0, job_state = "resolving", jellyfin_id = itemId,
+			requester = IsValid(ply) and ply:Nick() or "console" }
+		table.insert(GMP.Queue, item)
+		if not GMP.Now.item then GMP.Advance() else GMP.Broadcast() end
+		backendCall2("POST", "/resolve",
+			{ source = "jellyfin", item_id = itemId, requester = item.requester },
+			function(job)
+				item.state = "ready"
+				item.title = job.title or item.title
+				item.duration = job.duration
+				item.thumbnail = job.thumbnail
+				item.media_url = job.media_url
+				item.jellyfin_id = job.item_id or itemId
+				if IsValid(ply) then ply:ChatPrint("[gmp] queued from library: " .. item.title) end
+				if GMP.Now.item == item and GMP.Now.state == "buffering" then
+					-- restart through advance path for clock/pin bookkeeping
+					GMP.Now = { state = "playing", item = item,
+						started_at = CurTime(), offset_at_start = 0 }
+					GMP.Broadcast()
+				else GMP.Broadcast() end
+			end,
+			function(err)
+				if IsValid(ply) then ply:ChatPrint("[gmp] library queue failed: " .. err) end
+				for i, q in ipairs(GMP.Queue) do
+					if q == item then table.remove(GMP.Queue, i) break end
+				end
+				if GMP.Now.item == item then GMP.Advance() else GMP.Broadcast() end
+			end)
+		return item
+	end
+
+	-- jellyfin progress: report while playing, stop on advance/skip
+	timer.Create("gmp_jellyfin_progress", 15, 0, function()
+		local n = GMP.Now
+		if n.item and n.item.jellyfin_id and n.state == "playing" then
+			backendCall2("POST", "/jellyfin/progress",
+				{ item_id = n.item.jellyfin_id, event = "progress",
+					position = GMP.ExpectedPosition() }, nil, nil)
+		end
+	end)
+	local lastJellyfin = nil
+	timer.Create("gmp_jellyfin_stop", 2, 0, function()
+		local cur = GMP.Now.item and GMP.Now.item.jellyfin_id or nil
+		if lastJellyfin and lastJellyfin ~= cur then
+			backendCall2("POST", "/jellyfin/progress",
+				{ item_id = lastJellyfin, event = "stop",
+					position = 0 }, nil, nil)
+		end
+		lastJellyfin = cur
+	end)
+end
+if CLIENT then
+	net.Receive("gmp_inspect", function()
+		local data = util.JSONToTable(net.ReadString()) or {}
+		GMP.TV = { mode = "inspect", phase = "inspect", item = data,
+			query = "", results = {}, selected = 0, window_start = 0 }
+		GMP.Capture = nil
+		GMP.Log("inspect case: %s", tostring(data.title))
+		GMP.PushTV()
+		timer.Simple(20, function()
+			if GMP.TV and GMP.TV.mode == "inspect" then
+				GMP.TV = nil GMP.PushTV()
+			end
+		end)
+	end)
+	-- poster cache: download once to data/, material from file.
+	-- signed backend url, 360px cap server-side.
+	GMP.PosterMats = GMP.PosterMats or {}
+	function GMP.PosterMaterial(id, url)
+		if not id or id == "" then return nil end
+		if GMP.PosterMats[id] then return GMP.PosterMats[id] end
+		local path = "gmp_posters/" .. id .. ".jpg"
+		if file.Exists(path, "DATA") then
+			local mat = Material("../data/" .. path, "smooth")
+			if mat and not mat:IsError() then
+				GMP.PosterMats[id] = mat return mat
+			end
+		end
+		if url and url ~= "" and not GMP.PosterMats[id .. ":fetching"] then
+			GMP.PosterMats[id .. ":fetching"] = true
+			http.Fetch(url, function(body)
+				file.CreateDir("gmp_posters")
+				file.Write(path, body)
+				GMP.PosterMats[id] = nil
+				GMP.Log("poster cached for case %s (%d bytes)", id, #body)
+			end, function(err)
+				GMP.Log("poster fetch failed %s: %s", id, tostring(err))
+			end)
+		end
+		return nil
+	end
+end
+
+local function furnitureInit(self, model)
+	self:SetModel(model)
+	self:DrawShadow(true)
+	if SERVER then
+		self:PhysicsInit(SOLID_VPHYSICS)
+		self:SetMoveType(MOVETYPE_VPHYSICS)
+		self:SetSolid(SOLID_VPHYSICS)
+		self:SetUseType(SIMPLE_USE)
+		local phys = self:GetPhysicsObject()
+		if IsValid(phys) then
+			phys:SetMass(50000) phys:EnableGravity(false)
+			phys:EnableMotion(false) phys:Sleep()
+		end
+	else
+		self:SetRenderBounds(Vector(-160, -160, -20), Vector(160, 160, 180))
+	end
+end
+local function furnitureSpawn(ply, tr, class, lift)
+	if not tr.Hit then return end
+	local ent = ents.Create(class)
+	local ang = ply:EyeAngles()
+	ent:SetPos(tr.HitPos + Vector(0, 0, lift or 2))
+	ent:SetAngles(Angle(0, ang.y + 180, 0))
+	ent:Spawn() ent:Activate()
+	return ent
+end
+
+-- movie case: poster front, title/year/runtime, pick up to inspect,
+-- use again to insert (play/queue), use while it plays to return/stop.
+local CASE = { Type = "anim", Base = "base_anim",
+	PrintName = "gmp movie case", Category = "gmp",
+	Spawnable = false, AdminOnly = false }
+function CASE:SetupDataTables()
+	self:NetworkVar("String", 0, "ItemID")
+	self:NetworkVar("String", 1, "Title")
+	self:NetworkVar("String", 2, "PosterURL")
+	self:NetworkVar("String", 3, "ItemType")
+	self:NetworkVar("Int", 0, "Year")
+	self:NetworkVar("Float", 0, "Duration")
+	self:NetworkVar("Float", 1, "ResumeAt")
+end
+function CASE:Initialize() furnitureInit(self, "models/props_lab/box01a.mdl") end
+if SERVER then
+	function CASE:AcceptInput(name, activator)
+		if name ~= "Use" or not IsValid(activator) or not activator:IsPlayer() then return end
+		local now = GMP.Now
+		if now.item and now.item.jellyfin_id == self:GetItemID()
+			and now.state == "playing" then
+			activator:ChatPrint("[gmp] returned " .. self:GetTitle() .. " to the shelf")
+			GMP.Advance()
+			self.InspectedBy = nil
+			return
+		end
+		if self.InspectedBy ~= activator then
+			self.InspectedBy = activator
+			net.Start("gmp_inspect")
+			net.WriteString(util.TableToJSON({
+				title = self:GetTitle(), year = self:GetYear(),
+				duration = self:GetDuration(), type = self:GetItemType(),
+				resume_at = self:GetResumeAt(),
+				poster = self:GetPosterURL() }))
+			net.Send(activator)
+			activator:ChatPrint("[gmp] " .. self:GetTitle()
+				.. " — use the case again to insert it")
+		else
+			self.InspectedBy = nil
+			GMP.QueueJellyfin(self:GetItemID(), self:GetTitle(), activator)
+		end
+	end
+end
+if CLIENT then
+	function CASE:Draw()
+		self:DrawModel()
+		local mat = GMP.PosterMaterial(self:GetItemID(), self:GetPosterURL())
+		local pos = self:GetPos() + self:GetForward() * 7 + Vector(0, 0, 8)
+		if mat then
+			render.SetMaterial(mat)
+			render.DrawQuadEasy(pos, self:GetForward(), 16, 24,
+				color_white, 180)
+		end
+		local ply = LocalPlayer()
+		if IsValid(ply) and ply:GetPos():Distance(self:GetPos()) < 300 then
+			local ang = ply:EyeAngles()
+			cam.Start3D2D(pos + Vector(0, 0, -16), Angle(0, ang.y - 90, 90), 0.08)
+				local label = self:GetTitle()
+				if self:GetYear() > 0 then label = label .. " (" .. self:GetYear() .. ")" end
+				if self:GetDuration() > 0 then
+					label = label .. " · " .. math.floor(self:GetDuration() / 60) .. "m"
+				end
+				if self:GetResumeAt() > 60 then label = label .. " · resume" end
+				draw.SimpleTextOutlined(label, "DermaDefault", 0, 0,
+					color_white, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER, 1, color_black)
+			cam.End3D2D()
+		end
+	end
+end
+scripted_ents.Register(CASE, "gmp_case")
+
+-- shelf unit: spawn, it fills itself from the first jellyfin library;
+-- use it to cycle libraries / refresh. cases in rows, signage above.
+local SHELF = { Type = "anim", Base = "base_anim",
+	PrintName = "gmp library shelf", Category = "gmp",
+	Spawnable = true, AdminOnly = false }
+function SHELF:SetupDataTables()
+	self:NetworkVar("String", 0, "Signage")
+end
+function SHELF:Initialize()
+	furnitureInit(self, "models/props_c17/furnituretable001a.mdl")
+	if SERVER then
+		self.LibraryIndex = 0
+		timer.Simple(0.5, function()
+			if IsValid(self) then self:Fill() end
+		end)
+	end
+end
+function SHELF:SpawnFunction(ply, tr, class)
+	return furnitureSpawn(ply, tr, class, 2)
+end
+if SERVER then
+	function SHELF:ClearCases()
+		for _, ent in ipairs(self.Cases or {}) do
+			if IsValid(ent) then ent:Remove() end
+		end
+		self.Cases = {}
+	end
+	function SHELF:OnRemove() self:ClearCases() end
+	function SHELF:Fill()
+		GMP.BackendCall("GET", "/jellyfin/libraries", nil, function(data)
+			local libs = data.libraries or {}
+			if #libs == 0 then
+				self:SetSignage("jellyfin: no libraries")
+				return
+			end
+			self.LibraryIndex = (self.LibraryIndex % #libs) + 1
+			local lib = libs[self.LibraryIndex]
+			self:SetSignage(lib.title)
+			GMP.BackendCall("GET",
+				"/jellyfin/items?parent=" .. lib.id, nil, function(res)
+					if not IsValid(self) then return end
+					self:ClearCases()
+					local items = res.items or {}
+					local n = math.min(#items, CASE_CAP)
+					for i = 1, n do
+						local it = items[i]
+						local col = (i - 1) % 8
+						local row = math.floor((i - 1) / 8)
+						local ent = ents.Create("gmp_case")
+						ent:SetItemID(it.id or "")
+						ent:SetTitle(it.title or "?")
+						ent:SetPosterURL(it.poster_url or "")
+						ent:SetItemType(it.type or "Movie")
+						ent:SetYear(it.year or 0)
+						ent:SetDuration(it.duration or 0)
+						ent:SetResumeAt(it.resume_at or 0)
+						ent:SetPos(self:GetPos()
+							+ self:GetForward() * 24
+							+ self:GetRight() * ((col - 3.5) * 20)
+							+ Vector(0, 0, 18 + row * 30))
+						ent:SetAngles(self:GetAngles())
+						ent:Spawn() ent:Activate()
+						table.insert(self.Cases, ent)
+					end
+					GMP.Log("shelf filled: %s, %d cases (cap %d)",
+						lib.title, n, CASE_CAP)
+				end, function(err)
+					self:SetSignage("jellyfin: " .. err)
+				end)
+		end, function(err)
+			if IsValid(self) then self:SetSignage("jellyfin: " .. err) end
+		end)
+	end
+	function SHELF:AcceptInput(name, activator)
+		if name == "Use" and IsValid(activator) and activator:IsPlayer() then
+			activator:ChatPrint("[gmp] shelf: next library / refresh")
+			self:Fill()
+		end
+	end
+end
+if CLIENT then
+	function SHELF:Draw()
+		self:DrawModel()
+		-- shelf boards behind the case rows
+		render.SetColorMaterial()
+		for row = 0, 5 do
+			local pos = self:GetPos() + self:GetForward() * 18
+				+ Vector(0, 0, 6 + row * 30)
+			render.DrawQuadEasy(pos, self:GetForward(), 176, 3,
+				Color(70, 55, 40), 180)
+		end
+		local ply = LocalPlayer()
+		if IsValid(ply) then
+			local ang = ply:EyeAngles()
+			cam.Start3D2D(self:GetPos() + Vector(0, 0, 205),
+				Angle(0, ang.y - 90, 90), 0.25)
+				draw.SimpleTextOutlined(self:GetSignage() or "library",
+					"DermaLarge", 0, 0, color_white,
+					TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER, 2, color_black)
+			cam.End3D2D()
+		end
+	end
+end
+scripted_ents.Register(SHELF, "gmp_shelf")
+
+-- library room kit: first form of the library level, generated
+-- furniture usable in any map (dedicated .bsp is a later slice).
+-- three shelves in an arc, screen, request computer, signage.
+local ROOM = { Type = "anim", Base = "base_anim",
+	PrintName = "gmp library room", Category = "gmp",
+	Spawnable = true, AdminOnly = false }
+function ROOM:Initialize()
+	furnitureInit(self, "models/props_c17/furnituretable001a.mdl")
+	if SERVER then
+		timer.Simple(0.5, function()
+			if IsValid(self) then self:Build() end
+		end)
+	end
+end
+function ROOM:SpawnFunction(ply, tr, class)
+	return furnitureSpawn(ply, tr, class, 2)
+end
+if SERVER then
+	function ROOM:Build()
+		self.Children = {}
+		local function child(class, offset, yaw)
+			local ent = ents.Create(class)
+			if not IsValid(ent) then return end
+			ent:SetPos(self:LocalToWorld(offset))
+			ent:SetAngles(self:LocalToWorldAngles(Angle(0, yaw or 0, 0)))
+			ent:Spawn() ent:Activate()
+			table.insert(self.Children, ent)
+			return ent
+		end
+		child("gmp_shelf", Vector(0, -190, 0), 25)
+		child("gmp_shelf", Vector(60, 0, 0), 0)
+		child("gmp_shelf", Vector(0, 190, 0), -25)
+		child("gmp_screen", Vector(-260, 0, 42), 180)
+		child("gmp_computer", Vector(-170, 90, 0), 180)
+		GMP.Log("library room kit built: 3 shelves, screen, computer")
+	end
+	function ROOM:OnRemove()
+		for _, ent in ipairs(self.Children or {}) do
+			if IsValid(ent) then ent:Remove() end
+		end
+	end
+end
+if CLIENT then
+	function ROOM:Draw()
+		-- floor rug + signage; shelves/screen/computer draw themselves
+		render.SetColorMaterial()
+		render.DrawQuadEasy(self:GetPos() + Vector(0, 0, 1),
+			Vector(0, 0, 1), 560, 520, Color(45, 40, 60, 200), 0)
+		local ply = LocalPlayer()
+		if IsValid(ply) then
+			local ang = ply:EyeAngles()
+			cam.Start3D2D(self:GetPos() + Vector(-60, 0, 250),
+				Angle(0, ang.y - 90, 90), 0.4)
+				draw.SimpleTextOutlined("library", "DermaLarge", 0, 0,
+					color_white, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER,
+					2, color_black)
+			cam.End3D2D()
+		end
+	end
+end
+scripted_ents.Register(ROOM, "gmp_library_room")

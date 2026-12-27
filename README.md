@@ -14,13 +14,16 @@ what you want to watch, pick a result. chat (`!play <url>`, `!skip`,
 `!pause`, `!resume`) and console commands are the fast path.
 
 the design spec lives with the project's other specs. slice 1 (youtube
-rip-and-play) is built; jellyfin library shelves are slice 2.
+rip-and-play) and slice 2 (jellyfin library shelves/cases/room kit)
+are built; the dedicated library map (.bsp) is a later slice.
 
 ## pieces
 
 - `backend/` — go service. `POST /resolve`, `POST /search`,
   `GET /jobs/{id}`, `GET /media/{id}?sig&exp`, `GET /health`,
-  `POST /renditions/{id}/pin`, player page at `/player/`.
+  `POST /renditions/{id}/pin`, player page at `/player/`,
+  jellyfin browse/poster/stream proxy under `/jellyfin/` (api key in
+  local `jellyfin.json`, never sent to clients).
   yt-dlp + ffmpeg subprocesses, argv only. cache is lru by bytes;
   pinned (playing) renditions are never evicted.
 - `addon/gmp_spike/` — the addon lua (screen entity, request computer,

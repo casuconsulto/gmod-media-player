@@ -15,6 +15,7 @@ mkdir -p "$stage/player"
 cp backend/player/index.html "$stage/player/"
 cp packaging/windows/start.ps1 packaging/windows/install-deps.ps1 "$stage/"
 cp packaging/windows/HOST-INSTALL.md "$stage/README.md"
+cp packaging/windows/jellyfin.example.json "$stage/"
 printf '%s' "$version" > "$stage/version.txt"
 
 python3 - <<'PYEOF'

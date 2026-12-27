@@ -301,6 +301,22 @@ function renderError(st) {
     '<div class="sub">' + esc(st.message || "failed") + "</div>" +
     "</div></div>" + queueHtml(st.queue));
 }
+function renderInspect(st) {
+  var it = st.item || {};
+  setPip(st.now || null);
+  var meta = [it.year || "", it.duration ? Math.floor(it.duration / 60) + " min" : "",
+    it.type || "", it.resume_at > 60 ? "resume at " + Math.floor(it.resume_at / 60) + " min" : ""]
+    .filter(Boolean).join(" \u00b7 ");
+  showOverlay('<div class="split"><div class="list">' +
+    '<div class="kicker">from the shelf</div>' +
+    '<div class="query">' + esc(it.title || "") + "</div>" +
+    '<div class="sub">' + esc(meta) + "</div>" +
+    '<div class="sub">' + esc(it.overview || "") + "</div>" +
+    '<div class="foot">use the case again to insert it</div></div>' +
+    '<div class="pane">' + (it.poster ?
+      '<img src="' + esc(it.poster) + '" alt="">' : "") +
+    "</div></div>");
+}
 function renderPlayingBadge(st) {
   setPip(null);
   hideOverlay();
@@ -341,6 +357,7 @@ window.gmpPlayer = {
     else if (st.mode === "loading") renderLoading(st);
     else if (st.mode === "error") renderError(st);
     else if (st.mode === "playing") renderPlayingBadge(st);
+    else if (st.mode === "inspect") renderInspect(st);
   },
   play: function (url, offset, paused) {
     setPip(null);
@@ -372,7 +389,7 @@ window.gmpPlayer = {
   report: function () { emit("report", snapshot()); }
 };
 emit("ready", { userAgent: navigator.userAgent,
-  features: ["showState", "searching", "loading", "selected-pane", "pip", "scroll-window"],
+  features: ["showState", "searching", "loading", "selected-pane", "pip", "scroll-window", "inspect", "jellyfin"],
   viewport: window.innerWidth + "x" + window.innerHeight,
   dpr: window.devicePixelRatio || 1 });
 
