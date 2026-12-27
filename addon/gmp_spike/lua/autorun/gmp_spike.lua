@@ -358,6 +358,17 @@ if CLIENT then
 			sendCmd("queue", "https://www.youtube.com/watch?v=" .. r.video_id)
 			frame:Close()
 		end
+		-- look-to-select on the tv reaches back through these
+		GMP.TVQueueSelected = function() queueResult(selected) end
+		GMP.TVSetSelected = function(i)
+			if #results == 0 then return end
+			selected = math.Clamp(i, 0, #results - 1)
+			list:SelectItem(list:GetLine(selected + 1))
+			if GMP.TV then
+				GMP.TV.selected = selected
+				GMP.PushTV()
+			end
+		end
 		local searchSeq = 0
 		local function doSearch(text)
 			searchSeq = searchSeq + 1
@@ -454,9 +465,76 @@ if CLIENT then
 		frame.OnClose = function()
 			timer.Remove("gmp_tv_search")
 			GMP.TV = nil
+			GMP.TVQueueSelected = nil
+			GMP.TVSetSelected = nil
 			GMP.PushTV()
 		end
 	end
+	-- diegetic selection: while search is on the tv, looking at a
+	-- result row highlights it, use (e) queues it, mouse wheel moves
+	-- the highlight. raycast eye -> screen entity -> quad uv; row
+	-- geometry mirrors player/index.html (header ~24% of height,
+	-- rows ~11% each, 6 shown).
+	local function tvLookEnt()
+		local ply = LocalPlayer()
+		if not IsValid(ply) then return nil, nil end
+		local tr = util.TraceLine({
+			start = ply:EyePos(),
+			endpos = ply:EyePos() + ply:GetAimVector() * 1500,
+			filter = ply,
+		})
+		local ent = tr.Entity
+		if not IsValid(ent) or ent:GetClass() ~= "gmp_screen" then
+			return nil, nil
+		end
+		return ent, tr
+	end
+	local function tvLookRow()
+		if not GMP.TV or not GMP.TV.results or #GMP.TV.results == 0 then
+			return nil
+		end
+		local ent, tr = tvLookEnt()
+		if not ent then return nil end
+		-- quad center/size from gmp_screen Draw (rt_screen face x2)
+		local center = ent:GetPos() + ent:GetForward() * 13
+			+ ent:GetUp() * 37.6
+		local rel = tr.HitPos - center
+		local right = rel:Dot(ent:GetRight())
+		local up = rel:Dot(ent:GetUp())
+		if math.abs(right) > 56 or math.abs(up) > 33 then return nil end
+		local v = 0.5 - up / 66 -- 0 top, 1 bottom
+		local row = math.floor((v - 0.24) / 0.111)
+		if row < 0 or row >= math.min(6, #GMP.TV.results) then
+			return nil
+		end
+		return row
+	end
+	local useWasDown = false
+	hook.Add("Think", "gmp_tv_look", function()
+		if not GMP.TV then useWasDown = false return end
+		local row = tvLookRow()
+		if row ~= nil and GMP.TVSetSelected
+			and row ~= (GMP.TV.selected or 0) then
+			GMP.TVSetSelected(row)
+		end
+		local useDown = input.IsKeyDown(KEY_E)
+		if useDown and not useWasDown and row ~= nil
+			and GMP.TVQueueSelected then
+			GMP.TVQueueSelected()
+		end
+		useWasDown = useDown
+	end)
+	hook.Add("PlayerBindPress", "gmp_tv_scroll", function(ply, bind, pressed)
+		if not GMP.TV or not pressed then return end
+		local dir = (bind == "invnext" or bind == "mwheeldown") and 1
+			or (bind == "invprev" or bind == "mwheelup") and -1 or 0
+		if dir == 0 then return end
+		if not tvLookEnt() then return end -- only while looking at the tv
+		if GMP.TVSetSelected then
+			GMP.TVSetSelected((GMP.TV.selected or 0) + dir)
+			return true -- eat weapon switch while browsing the tv
+		end
+	end)
 end
 
 -- request computer entity: walk up, use, type.

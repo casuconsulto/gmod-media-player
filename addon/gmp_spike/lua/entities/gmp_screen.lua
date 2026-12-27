@@ -22,6 +22,7 @@ function ENT:Initialize()
 		local phys = self:GetPhysicsObject()
 		-- frozen upright: awake thin screen topples flat and reads invisible
 		if IsValid(phys) then phys:EnableMotion(false) end
+		self:SetUseType(SIMPLE_USE)
 	else
 		self:SetRenderBounds(Vector(-80, -80, -60), Vector(80, 80, 60))
 		self:OpenPlayer()
@@ -206,4 +207,15 @@ end
 
 if GMP_DEV_FETCH then
 	scripted_ents.Register(ENT, "gmp_screen")
+end
+
+if SERVER then
+	-- all-on-screen variant: use the tv itself to enable search mode
+	-- when no request computer is spawned. typing panel is the same;
+	-- display and selection live on the tv either way.
+	function ENT:AcceptInput(name, activator)
+		if name == "Use" and IsValid(activator) and activator:IsPlayer() then
+			activator:SendLua("GMP.OpenComputer()")
+		end
+	end
 end

@@ -30,8 +30,10 @@
     vertical-align:-6px;margin-left:6px;animation:blink 1s steps(1) infinite}
   @keyframes blink{50%{opacity:0}}
   .results{flex:1;min-height:0;overflow:hidden}
-  .result{display:flex;gap:20px;align-items:baseline;padding:13px 18px;
+  .result{display:flex;gap:20px;align-items:center;padding:10px 18px;
     border:3px solid transparent;border-radius:8px;font-size:30px}
+  .result img{width:96px;height:54px;object-fit:cover;flex:none;
+    border-radius:5px;background:#000}
   .result .mark{width:34px;flex:none;font-weight:700}
   .result .rt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;
     text-overflow:ellipsis}
@@ -127,11 +129,12 @@ function renderSearching(st) {
       ? "no results yet — keep typing, or press enter"
       : "type on the request computer; results land here") + "</div>";
   } else {
-    body = '<div class="results">' + results.slice(0, 8).map(function (r, i) {
+    body = '<div class="results">' + results.slice(0, 6).map(function (r, i) {
       var meta = [r.channel, r.duration ? fmtDur(r.duration) : ""]
         .filter(Boolean).join(" · ");
       return '<div class="result' + (i === sel ? " sel" : "") + '">' +
         '<div class="mark">' + (i === sel ? "▶" : "") + "</div>" +
+        (r.thumbnail ? '<img alt="" src="' + esc(r.thumbnail) + '">' : "") +
         '<div class="rt">' + esc(r.title) + "</div>" +
         '<div class="rm">' + esc(meta) + "</div></div>";
     }).join("") + "</div>";
