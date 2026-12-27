@@ -16,7 +16,13 @@ function GMP.NormalizeBase(raw)
 	raw = string.gsub(raw, "/+$", "")
 	if raw == "" then return "" end
 	if string.find(raw, "://", 1, true) then return raw end
-	return "http://" .. raw
+	-- bare host: localhost/ip gets http (local test server), a real
+	-- hostname gets https (cef hangs on localhost http, loads https fine)
+	if string.match(raw, "^127%.") or string.match(raw, "^localhost")
+		or string.match(raw, "^%d+%.%d+%.%d+%.%d+") then
+		return "http://" .. raw
+	end
+	return "https://" .. raw
 end
 function GMP.Base()
 	return GMP.NormalizeBase(GMP.BaseURL:GetString())
