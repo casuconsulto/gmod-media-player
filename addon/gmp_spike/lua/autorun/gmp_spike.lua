@@ -319,7 +319,8 @@ if CLIENT then
 	-- enter submits -> results page on tv, capture released, look at
 	-- a result + e queues it. escape cancels. bystanders see all of it.
 	GMP.TV = nil
-	GMP.Capture = nil -- { phase = "typing" | "results" }
+	GMP.Capture = nil
+	local seedKeys = function() end -- replaced below, once key map exists -- { phase = "typing" | "results" }
 	function GMP.PushTV()
 		local screens = ents.FindByClass("gmp_screen")
 		if GMP.TV then
@@ -391,6 +392,7 @@ if CLIENT then
 				results = {}, selected = 0, searching = false }
 			GMP.Log("capture started: type, enter submits, esc pauses")
 		end
+		seedKeys()
 		GMP.PushTV()
 	end
 	-- legacy name: computer/screen use both land here
@@ -478,34 +480,96 @@ if CLIENT then
 		end
 	end
 
-	hook.Add("PlayerButtonDown", "gmp_capture_keys", function(ply, button)
-		if ply ~= LocalPlayer() or not GMP.Capture then return end
-		if button == KEY_ESCAPE then
+	-- key input by client polling, NOT PlayerButtonDown: that hook is
+	-- predicted and in singleplayer never fires in the client realm
+	-- (wiki.facepunch.com/gmod/GM:PlayerButtonDown) -- oz's listen
+	-- server froze movement but no key ever arrived. input.IsKeyDown
+	-- edge detection works in every realm shape. held keys repeat
+	-- after 0.45s, then every 0.05s, like a real keyboard.
+	local pollKeys = {}
+	for code in pairs(keyChars) do pollKeys[#pollKeys + 1] = code end
+	for _, code in ipairs({ KEY_ENTER, KEY_PAD_ENTER, KEY_BACKSPACE,
+		KEY_DELETE, KEY_TAB, KEY_ESCAPE }) do
+		if code then pollKeys[#pollKeys + 1] = code end
+	end
+	local keyState = {} -- code -> { downSince, lastFire }
+	seedKeys = function()
+		keyState = {}
+		for _, code in ipairs(pollKeys) do
+			if input.IsKeyDown(code) then
+				keyState[code] = { down = CurTime(), fired = CurTime() }
+			end
+		end
+	end
+	local function handleKey(button)
+		if button == KEY_ESCAPE or button == KEY_TAB then
+			GMP.Log("key %d exit capture, query preserved", button)
 			GMP.EndCapture()
+			if button == KEY_ESCAPE then gui.HideGameUI() end
 			return
 		end
 		if GMP.Capture.phase ~= "typing" then return end
 		if button == KEY_ENTER or button == KEY_PAD_ENTER then
+			GMP.Log("key %d enter, query=%q", button, GMP.TV.query)
 			submitCapture()
 		elseif button == KEY_DELETE then
 			GMP.TV.query = ""
 			GMP.TV.results = {}
 			GMP.TV.searchedFor = nil
+			GMP.Log("key %d delete, query cleared", button)
 			typeChanged()
 		elseif button == KEY_BACKSPACE then
 			if #GMP.TV.query > 0 then
 				GMP.TV.query = string.sub(GMP.TV.query, 1, -2)
+				GMP.Log("key %d backspace, query len %d", button,
+					#GMP.TV.query)
 				typeChanged()
 			end
 		elseif keyChars[button] then
 			local shifted = input.IsKeyDown(KEY_LSHIFT)
 				or input.IsKeyDown(KEY_RSHIFT)
 			if #GMP.TV.query < 200 then
-				GMP.TV.query = GMP.TV.query
-					.. keyChars[button][shifted and 2 or 1]
+				local ch = keyChars[button][shifted and 2 or 1]
+				GMP.TV.query = GMP.TV.query .. ch
+				GMP.Log("key %d char %q query len %d", button, ch,
+					#GMP.TV.query)
 				typeChanged()
 			end
 		end
+	end
+	hook.Add("Think", "gmp_capture_keys", function()
+		if not GMP.Capture then
+			if next(keyState) then keyState = {} end
+			return
+		end
+		local now = CurTime()
+		for _, code in ipairs(pollKeys) do
+			if not GMP.Capture then break end
+			local down = input.IsKeyDown(code)
+			local st = keyState[code]
+			if down and not st then
+				keyState[code] = { down = now, fired = now }
+				handleKey(code)
+			elseif down and st and now - st.down > 0.45
+				and now - st.fired > 0.05
+				and keyChars[code] or (down and st
+				and code == KEY_BACKSPACE and now - st.down > 0.45
+				and now - st.fired > 0.05) then
+				st.fired = now
+				handleKey(code)
+			elseif not down and st then
+				keyState[code] = nil
+			end
+		end
+	end)
+	-- escape: engine owns it, but OnPauseMenuShow returning false
+	-- prevents the menu for that press (shift+esc bypasses, engine
+	-- side). exit capture, query preserved, e resumes.
+	hook.Add("OnPauseMenuShow", "gmp_capture_esc", function()
+		if not GMP.Capture then return end
+		GMP.Log("escape: exit capture, query preserved")
+		GMP.EndCapture()
+		return false
 	end)
 	-- while typing, wasd types: freeze movement and eat binds so the
 	-- query does not walk/fire/switch weapons. look still moves.

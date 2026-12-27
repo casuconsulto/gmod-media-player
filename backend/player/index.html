@@ -6,49 +6,49 @@
   video{position:fixed;inset:0;width:100vw;height:100vh;display:block;
     background:#000;object-fit:contain}
   #overlay{position:fixed;inset:0;display:none;flex-direction:column;
-    background:#101014;padding:48px 64px;box-sizing:border-box}
-  .kicker{font-size:22px;letter-spacing:3px;color:#b8b8c0;text-transform:lowercase}
-  .big{font-size:54px;font-weight:700;line-height:1.15;margin:10px 0 18px;
+    background:#101014;padding:3.75vw 5.00vw;box-sizing:border-box}
+  .kicker{font-size:1.72vw;letter-spacing:0.23vw;color:#b8b8c0;text-transform:lowercase}
+  .big{font-size:4.22vw;font-weight:700;line-height:1.15;margin:0.78vw 0 1.41vw;
     text-transform:lowercase}
-  .sub{font-size:26px;color:#cfcfd6;line-height:1.4}
-  .row{display:flex;gap:36px;align-items:flex-start;flex:1;min-height:0}
+  .sub{font-size:2.03vw;color:#cfcfd6;line-height:1.4}
+  .row{display:flex;gap:2.81vw;align-items:flex-start;flex:1;min-height:0}
   .grow{flex:1;min-width:0}
-  #thumb{width:480px;max-width:42vw;aspect-ratio:16/9;object-fit:cover;
-    border:3px solid #f2f2f2;border-radius:10px;background:#000}
-  .barwrap{margin-top:34px}
-  .bar{height:26px;border:3px solid #f2f2f2;border-radius:6px;overflow:hidden;
+  #thumb{width:37.50vw;max-width:42vw;aspect-ratio:16/9;object-fit:cover;
+    border:0.23vw solid #f2f2f2;border-radius:0.78vw;background:#000}
+  .barwrap{margin-top:2.66vw}
+  .bar{height:2.03vw;border:0.23vw solid #f2f2f2;border-radius:0.47vw;overflow:hidden;
     background:#000}
   .bar>div{height:100%;width:0;background:repeating-linear-gradient(
-    45deg,#f2f2f2 0 16px,#8a8a94 16px 32px);transition:width .4s}
+    45deg,#f2f2f2 0 1.25vw,#8a8a94 1.25vw 2.50vw);transition:width .4s}
   .bar.indet>div{width:35%;animation:slide 1.2s ease-in-out infinite alternate}
   @keyframes slide{from{margin-left:0}to{margin-left:65%}}
-  .stage{font-size:28px;margin-top:14px;text-transform:lowercase}
-  .queue{margin-top:30px;font-size:24px;color:#cfcfd6;line-height:1.5}
-  .queue .qh{color:#b8b8c0;letter-spacing:2px;font-size:20px;
+  .stage{font-size:2.19vw;margin-top:1.09vw;text-transform:lowercase}
+  .queue{margin-top:2.34vw;font-size:1.88vw;color:#cfcfd6;line-height:1.5}
+  .queue .qh{color:#b8b8c0;letter-spacing:0.16vw;font-size:1.56vw;
     text-transform:lowercase}
-  .query{font-size:46px;font-weight:700;margin:8px 0 26px;word-break:break-word}
-  .query .cursor{display:inline-block;width:22px;height:44px;background:#f2f2f2;
-    vertical-align:-6px;margin-left:6px;animation:blink 1s steps(1) infinite}
+  .query{font-size:3.59vw;font-weight:700;margin:0.62vw 0 2.03vw;word-break:break-word}
+  .query .cursor{display:inline-block;width:1.72vw;height:3.44vw;background:#f2f2f2;
+    vertical-align:-0.47vw;margin-left:0.47vw;animation:blink 1s steps(1) infinite}
   @keyframes blink{50%{opacity:0}}
   .results{flex:1;min-height:0;overflow:hidden}
-  .result{display:flex;gap:20px;align-items:center;padding:10px 18px;
-    border:3px solid transparent;border-radius:8px;font-size:30px}
-  .result img{width:96px;height:54px;object-fit:cover;flex:none;
-    border-radius:5px;background:#000}
-  .result .mark{width:34px;flex:none;font-weight:700}
+  .result{display:flex;gap:1.56vw;align-items:center;padding:0.78vw 1.41vw;
+    border:0.23vw solid transparent;border-radius:0.62vw;font-size:2.34vw}
+  .result img{width:7.50vw;height:4.22vw;object-fit:cover;flex:none;
+    border-radius:0.39vw;background:#000}
+  .result .mark{width:2.66vw;flex:none;font-weight:700}
   .result .rt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;
     text-overflow:ellipsis}
-  .result .rm{flex:none;color:#b8b8c0;font-size:24px}
+  .result .rm{flex:none;color:#b8b8c0;font-size:1.88vw}
   .result.sel{border-color:#f2f2f2;background:#f2f2f2;color:#101014}
   .result.sel .rm{color:#33333a}
-  .errbox{display:flex;gap:28px;align-items:flex-start}
-  .errmark{flex:none;width:84px;height:84px;border:5px solid #f2f2f2;
-    border-radius:50%;font-size:56px;font-weight:700;text-align:center;
-    line-height:84px}
-  #badge{position:fixed;left:36px;bottom:32px;display:none;max-width:70vw;
-    background:rgba(16,16,20,.88);border:2px solid #f2f2f2;border-radius:8px;
-    padding:14px 22px;font-size:28px}
-  #badge .bk{font-size:18px;letter-spacing:2px;color:#b8b8c0;
+  .errbox{display:flex;gap:2.19vw;align-items:flex-start}
+  .errmark{flex:none;width:6.56vw;height:6.56vw;border:0.39vw solid #f2f2f2;
+    border-radius:50%;font-size:4.38vw;font-weight:700;text-align:center;
+    line-height:6.56vw}
+  #badge{position:fixed;left:2.81vw;bottom:2.50vw;display:none;max-width:70vw;
+    background:rgba(16,16,20,.88);border:0.16vw solid #f2f2f2;border-radius:0.62vw;
+    padding:1.09vw 1.72vw;font-size:2.19vw}
+  #badge .bk{font-size:1.41vw;letter-spacing:0.16vw;color:#b8b8c0;
     text-transform:lowercase}
 </style></head><body>
 <video id="v" preload="auto" playsinline></video>
@@ -143,10 +143,10 @@ function renderSearching(st) {
   show('<div class="kicker">search youtube</div>' +
     '<div class="query">' + esc(st.query || "") +
     '<span class="cursor"></span></div>' + body +
-    '<div class="sub" style="margin-top:22px">' +
+    '<div class="sub" style="margin-top:1.72vw">' +
     (st.phase === "results"
-      ? "look at a result · e queues it · wheel scrolls · esc closes"
-      : "typing at the computer · enter submits · esc cancels") +
+      ? "look at a result · e queues it · wheel scrolls · esc/tab closes"
+      : "typing at the computer · enter submits · esc/tab pauses, e resumes") +
     "</div>");
 }
 function renderLoading(st) {
@@ -158,7 +158,7 @@ function renderLoading(st) {
     : '<div class="bar"><div style="width:' + pct + '%"></div></div>';
   show('<div class="row"><div class="grow">' +
     '<div class="kicker">now loading…</div>' +
-    '<div class="big" style="text-transform:none;font-size:44px">' +
+    '<div class="big" style="text-transform:none;font-size:3.44vw">' +
     esc(st.title || "") + "</div>" +
     (st.requester ? '<div class="sub">queued by ' + esc(st.requester) +
       "</div>" : "") +
@@ -173,7 +173,7 @@ function renderLoading(st) {
 function renderError(st) {
   show('<div class="errbox"><div class="errmark">!</div><div>' +
     '<div class="kicker">could not play</div>' +
-    '<div class="big" style="text-transform:none;font-size:42px">' +
+    '<div class="big" style="text-transform:none;font-size:3.28vw">' +
     esc(st.title || "") + "</div>" +
     '<div class="sub">' + esc(st.message || "failed") + "</div>" +
     "</div></div>" + queueHtml(st.queue));
