@@ -104,10 +104,13 @@ class Client:
         url = self.base + path
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(url, data=data, method=method)
-        req.add_header("Authorization", AUTH_HEADER)
-        req.add_header("Content-Type", "application/json")
+        # jellyfin 12.4: api key rides in Authorization MediaBrowser Token;
+        # X-Emby-Token / api_key query both 401 (measured 2026-12-26)
         if self.token:
-            req.add_header("X-Emby-Token", self.token)
+            req.add_header("Authorization", AUTH_HEADER + f', Token="{self.token}"')
+        else:
+            req.add_header("Authorization", AUTH_HEADER)
+        req.add_header("Content-Type", "application/json")
         try:
             with self.opener.open(req, timeout=30) as resp:
                 raw = resp.read().decode("utf-8", "replace")
