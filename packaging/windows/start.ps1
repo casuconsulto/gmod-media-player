@@ -4,10 +4,55 @@
 # - exposes the backend over https via tailscale serve on port 8443
 #   (443 root is left alone; other services may own it).
 # - runs gmpd.exe in the foreground. ctrl+c stops it.
-param([switch]$ShowSecret, [int]$HttpsPort = 8443, [int]$BackendPort = 8932)
+param([switch]$ShowSecret, [switch]$NoUpdate, [int]$HttpsPort = 8443, [int]$BackendPort = 8932)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
+
+# self-update: check the github release manifest, swap binary + player
+# in place, preserving secret.txt / cache / tools. any failure keeps the
+# current binary and startup continues. -NoUpdate skips the check.
+# a staged start.ps1.new from a previous update is swapped in first and
+# the script re-invokes itself once.
+$newStart = Join-Path $root 'start.ps1.new'
+if (Test-Path $newStart) {
+    Move-Item $newStart (Join-Path $root 'start.ps1') -Force
+    & (Join-Path $root 'start.ps1') @PSBoundParameters
+    exit $LASTEXITCODE
+}
+if (-not $NoUpdate) {
+    try {
+        $versionFile = Join-Path $root 'version.txt'
+        $localVersion = if (Test-Path $versionFile) { (Get-Content $versionFile -Raw).Trim() } else { 'unknown' }
+        $manifestUrl = 'https://github.com/casuconsulto/gmod-media-player/releases/latest/download/update.json'
+        $manifest = Invoke-RestMethod -Uri $manifestUrl -TimeoutSec 15
+        if ($manifest.version -and $manifest.version -ne $localVersion) {
+            Write-Host "update available: $localVersion -> $($manifest.version), downloading..."
+            $tmpZip = Join-Path $env:TEMP 'gmp-backend-windows.zip'
+            Invoke-WebRequest -Uri $manifest.zip_url -OutFile $tmpZip -TimeoutSec 300
+            $hash = (Get-FileHash $tmpZip -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $manifest.sha256.ToLower()) { throw "sha256 mismatch, keeping current version" }
+            $stage = Join-Path $env:TEMP 'gmp-update-stage'
+            if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+            Expand-Archive $tmpZip -DestinationPath $stage -Force
+            $inner = Join-Path $stage 'gmp-backend-windows'
+            $oldExe = Join-Path $root 'gmpd.exe.old'
+            if (Test-Path $oldExe) { Remove-Item $oldExe -Force }
+            if (Test-Path (Join-Path $root 'gmpd.exe')) { Move-Item (Join-Path $root 'gmpd.exe') $oldExe -Force }
+            Copy-Item (Join-Path $inner 'gmpd.exe') (Join-Path $root 'gmpd.exe') -Force
+            Copy-Item (Join-Path $inner 'player\index.html') (Join-Path $root 'player\index.html') -Force
+            Copy-Item (Join-Path $inner 'install-deps.ps1') (Join-Path $root 'install-deps.ps1') -Force
+            Copy-Item (Join-Path $inner 'README.md') (Join-Path $root 'README.md') -Force
+            Copy-Item (Join-Path $inner 'version.txt') $versionFile -Force
+            Copy-Item (Join-Path $inner 'start.ps1') $newStart -Force
+            Write-Host "updated to $($manifest.version); start.ps1 refreshes on next run"
+        } else {
+            Write-Host "backend version $localVersion (current)"
+        }
+    } catch {
+        Write-Host "update check failed ($($_.Exception.Message)); continuing with current version" -ForegroundColor Yellow
+    }
+}
 
 foreach ($tool in 'tools\yt-dlp.exe', 'tools\ffmpeg.exe', 'tools\ffprobe.exe') {
     if (-not (Test-Path $tool)) {

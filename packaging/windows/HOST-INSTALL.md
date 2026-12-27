@@ -43,6 +43,17 @@ bot-checks hosted-box ips; a residential host ip is the point).
    `patched cef`). chat fast path: `!play <url>`, `!pause`,
    `!resume`, `!skip`.
 
+## updates
+
+automatic. `start.ps1` checks the github release manifest on every
+start; when a newer backend exists it downloads the zip, verifies its
+sha256, and swaps the binary + player page in place, preserving
+`secret.txt`, `cache\`, and `tools\`. any failure keeps the current
+version and startup continues. `start.ps1 -NoUpdate` skips the check.
+the addon lua updates itself separately (dev-fetch from github on
+`gmp_reload`). rollback: `gmpd.exe.old` holds the previous binary;
+rename it back and run `start.ps1 -NoUpdate`.
+
 ## notes
 
 - secret: generated locally into `secret.txt`, never sent anywhere.

@@ -87,3 +87,10 @@ convars: `gmp_admin_only` (queue/skip/seek permissions), client
 - the backend is private infrastructure for one group's screens, not a
   public download service. no logged-in youtube session: age-gated and
   members-only videos fail with a typed error in the queue.
+
+## updates
+
+addon lua: dev-fetch bootstrap pulls from github raw on `gmp_reload`.
+windows backend: `start.ps1` self-updates from github releases
+(hash-verified swap, secret/cache/tools preserved). publish a release
+with `scripts/publish-release.sh`.

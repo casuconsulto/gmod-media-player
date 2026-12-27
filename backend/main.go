@@ -3,6 +3,7 @@
 // slice 1 of the gmod media player spec (~/workspace/specs/gmod-media-player.md).
 package main
 
+
 import (
 	"crypto/hmac"
 	"crypto/sha256"
@@ -21,6 +22,9 @@ import (
 	"sync"
 	"time"
 )
+
+// version is stamped at build time via -ldflags -X main.version=...
+var version = "dev"
 
 type Config struct {
 	Addr          string
@@ -307,7 +311,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"service": "gmp", "version": "0.1.0",
+		"service": "gmp", "version": version,
 		"yt_dlp": s.fetcherVersion(), "cache_bytes": bytes,
 		"cache_items": len(s.cache), "queue_depth": depth,
 		"quality": s.cfg.Quality,
