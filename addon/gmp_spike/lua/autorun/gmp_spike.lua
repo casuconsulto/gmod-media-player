@@ -1334,7 +1334,7 @@ end
 -- library level; the room kit is the first form of that level.
 -- posters are image files cached client-side, drawn as materials --
 -- never one DHTML panel per case. case cap bounds fps cost.
-GMP.LuaVersion = "2026-12-26-jellyfin1"
+GMP.LuaVersion = "2026-12-27-libraryfix1"
 local CASE_CAP = 48
 if SERVER then
 	util.AddNetworkString("gmp_inspect")
@@ -1495,7 +1495,16 @@ function CASE:SetupDataTables()
 	self:NetworkVar("Float", 0, "Duration")
 	self:NetworkVar("Float", 1, "ResumeAt")
 end
-function CASE:Initialize() furnitureInit(self, "models/props_lab/box01a.mdl") end
+function CASE:Initialize()
+	furnitureInit(self, "models/props_lab/box01a.mdl")
+	-- box01a is a ~36u crate; scale to case size (~9x13 face)
+	self:SetModelScale(0.28)
+	if SERVER then
+		self:PhysicsInitBox(Vector(-4.5, -3, -6.5), Vector(4.5, 3, 6.5))
+		self:SetMoveType(MOVETYPE_NONE)
+		self:SetSolid(SOLID_BBOX)
+	end
+end
 if SERVER then
 	function CASE:AcceptInput(name, activator)
 		if name ~= "Use" or not IsValid(activator) or not activator:IsPlayer() then return end
@@ -1528,16 +1537,21 @@ if CLIENT then
 	function CASE:Draw()
 		self:DrawModel()
 		local mat = GMP.PosterMaterial(self:GetItemID(), self:GetPosterURL())
-		local pos = self:GetPos() + self:GetForward() * 7 + Vector(0, 0, 8)
+		-- poster 8x12 centered on case front (case ~9 wide, 13 tall)
+		local pos = self:GetPos() + self:GetForward() * 5.2
 		if mat then
 			render.SetMaterial(mat)
-			render.DrawQuadEasy(pos, self:GetForward(), 16, 24,
+			render.DrawQuadEasy(pos, self:GetForward(), 8, 12,
 				color_white, 180)
+		else
+			render.SetColorMaterial()
+			render.DrawQuadEasy(pos, self:GetForward(), 8, 12,
+				Color(40, 40, 48), 180)
 		end
 		local ply = LocalPlayer()
-		if IsValid(ply) and ply:GetPos():Distance(self:GetPos()) < 300 then
+		if IsValid(ply) and ply:GetPos():Distance(self:GetPos()) < 220 then
 			local ang = ply:EyeAngles()
-			cam.Start3D2D(pos + Vector(0, 0, -16), Angle(0, ang.y - 90, 90), 0.08)
+			cam.Start3D2D(pos + Vector(0, 0, -7.5), Angle(0, ang.y - 90, 90), 0.045)
 				local label = self:GetTitle()
 				if self:GetYear() > 0 then label = label .. " (" .. self:GetYear() .. ")" end
 				if self:GetDuration() > 0 then
@@ -1560,9 +1574,21 @@ local SHELF = { Type = "anim", Base = "base_anim",
 function SHELF:SetupDataTables()
 	self:NetworkVar("String", 0, "Signage")
 end
+-- shelf geometry (units): 120 wide, 90 tall, 6 rows of cases.
+-- row r plank top at z = 4 + r*15, case center 6.5 above plank.
+-- cols span x -49..49 step 14. front plane at forward 0.
+local SHELF_W, SHELF_H, ROWS, COLS = 120, 90, 6, 8
+local function rowZ(row) return 4 + row * 15 end
 function SHELF:Initialize()
-	furnitureInit(self, "models/props_c17/furnituretable001a.mdl")
+	-- no table model: structure drawn as boards/uprights/back;
+	-- tiny model only for physics/use trace at shelf base
+	furnitureInit(self, "models/props_junk/popcan01a.mdl")
+	self:SetModelScale(0.01)
 	if SERVER then
+		-- use-trace box = whole shelf unit
+		self:PhysicsInitBox(Vector(-60, -6, 0), Vector(60, 6, 90))
+		self:SetMoveType(MOVETYPE_NONE)
+		self:SetSolid(SOLID_BBOX)
 		self.LibraryIndex = 0
 		timer.Simple(0.5, function()
 			if IsValid(self) then self:Fill() end
@@ -1609,9 +1635,9 @@ if SERVER then
 						ent:SetDuration(it.duration or 0)
 						ent:SetResumeAt(it.resume_at or 0)
 						ent:SetPos(self:GetPos()
-							+ self:GetForward() * 24
-							+ self:GetRight() * ((col - 3.5) * 20)
-							+ Vector(0, 0, 18 + row * 30))
+							+ self:GetForward() * 2
+							+ self:GetRight() * ((col - 3.5) * 14)
+							+ Vector(0, 0, rowZ(row) + 6.5))
 						ent:SetAngles(self:GetAngles())
 						ent:Spawn() ent:Activate()
 						table.insert(self.Cases, ent)
@@ -1634,25 +1660,34 @@ if SERVER then
 end
 if CLIENT then
 	function SHELF:Draw()
-		self:DrawModel()
-		-- shelf boards behind the case rows
+		local fwd, right, up = self:GetForward(), self:GetRight(), self:GetUp()
+		local base = self:GetPos()
+		local wood, dark = Color(96, 72, 48), Color(52, 40, 30)
 		render.SetColorMaterial()
-		for row = 0, 5 do
-			local pos = self:GetPos() + self:GetForward() * 18
-				+ Vector(0, 0, 6 + row * 30)
-			render.DrawQuadEasy(pos, self:GetForward(), 176, 3,
-				Color(70, 55, 40), 180)
+		-- back panel
+		render.DrawQuadEasy(base - fwd * 4 + up * (SHELF_H / 2), fwd,
+			SHELF_W, SHELF_H, dark, 180)
+		-- uprights
+		for _, sx in ipairs({ -SHELF_W / 2, SHELF_W / 2 }) do
+			render.DrawQuadEasy(base + right * sx + up * (SHELF_H / 2),
+				fwd, 3, SHELF_H, wood, 180)
 		end
+		-- planks under each row + top board
+		for row = 0, ROWS - 1 do
+			render.DrawQuadEasy(base + up * (rowZ(row) - 1), fwd,
+				SHELF_W, 2, wood, 180)
+		end
+		render.DrawQuadEasy(base + up * (SHELF_H + 1), fwd,
+			SHELF_W + 4, 3, wood, 180)
+		-- signage just above top board, facing shelf front
 		local ply = LocalPlayer()
-		if IsValid(ply) then
-			local ang = ply:EyeAngles()
-			cam.Start3D2D(self:GetPos() + Vector(0, 0, 205),
-				Angle(0, ang.y - 90, 90), 0.25)
-				draw.SimpleTextOutlined(self:GetSignage() or "library",
-					"DermaLarge", 0, 0, color_white,
-					TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER, 2, color_black)
-			cam.End3D2D()
-		end
+		local ang = IsValid(ply) and ply:EyeAngles() or self:GetAngles()
+		cam.Start3D2D(base + fwd * 2 + up * (SHELF_H + 9),
+			Angle(0, ang.y - 90, 90), 0.14)
+			draw.SimpleTextOutlined(self:GetSignage() or "library",
+				"DermaLarge", 0, 0, color_white,
+				TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER, 2, color_black)
+		cam.End3D2D()
 	end
 end
 scripted_ents.Register(SHELF, "gmp_shelf")
@@ -1664,7 +1699,8 @@ local ROOM = { Type = "anim", Base = "base_anim",
 	PrintName = "gmp library room", Category = "gmp",
 	Spawnable = true, AdminOnly = false }
 function ROOM:Initialize()
-	furnitureInit(self, "models/props_c17/furnituretable001a.mdl")
+	furnitureInit(self, "models/props_junk/popcan01a.mdl")
+	self:SetModelScale(0.01)
 	if SERVER then
 		timer.Simple(0.5, function()
 			if IsValid(self) then self:Build() end
@@ -1686,11 +1722,12 @@ if SERVER then
 			table.insert(self.Children, ent)
 			return ent
 		end
-		child("gmp_shelf", Vector(0, -190, 0), 25)
-		child("gmp_shelf", Vector(60, 0, 0), 0)
-		child("gmp_shelf", Vector(0, 190, 0), -25)
-		child("gmp_screen", Vector(-260, 0, 42), 180)
-		child("gmp_computer", Vector(-170, 90, 0), 180)
+		-- shelves 120 wide: arc radius ~150, side shelves angled in
+		child("gmp_shelf", Vector(40, -140, 0), 28)
+		child("gmp_shelf", Vector(90, 0, 0), 0)
+		child("gmp_shelf", Vector(40, 140, 0), -28)
+		child("gmp_screen", Vector(-230, 0, 42), 180)
+		child("gmp_computer", Vector(-150, 80, 0), 180)
 		GMP.Log("library room kit built: 3 shelves, screen, computer")
 	end
 	function ROOM:OnRemove()
@@ -1704,12 +1741,12 @@ if CLIENT then
 		-- floor rug + signage; shelves/screen/computer draw themselves
 		render.SetColorMaterial()
 		render.DrawQuadEasy(self:GetPos() + Vector(0, 0, 1),
-			Vector(0, 0, 1), 560, 520, Color(45, 40, 60, 200), 0)
+			Vector(0, 0, 1), 520, 460, Color(45, 40, 60, 200), 0)
 		local ply = LocalPlayer()
 		if IsValid(ply) then
 			local ang = ply:EyeAngles()
-			cam.Start3D2D(self:GetPos() + Vector(-60, 0, 250),
-				Angle(0, ang.y - 90, 90), 0.4)
+			cam.Start3D2D(self:GetPos() + Vector(90, 0, 122),
+				Angle(0, ang.y - 90, 90), 0.22)
 				draw.SimpleTextOutlined("library", "DermaLarge", 0, 0,
 					color_white, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER,
 					2, color_black)

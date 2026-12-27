@@ -20,7 +20,7 @@
   /* keep the selected pane clear of the pip corner */
   body.pip .pane img{width:82%}
   body.pip .split{padding-bottom:6vw;box-sizing:border-box}
-  #overlay{position:fixed;inset:0;display:none;
+  #overlay{position:fixed;inset:0;width:100%;height:100%;display:none;
     z-index:1;
     flex-direction:column;background:#101014;padding:3.75vw 5.00vw;
     box-sizing:border-box}
@@ -77,6 +77,8 @@
   .errmark{flex:none;width:6.56vw;height:6.56vw;border:0.39vw solid #f2f2f2;
     border-radius:50%;font-size:4.38vw;font-weight:700;text-align:center;
     line-height:6.56vw}
+  .pane.poster{align-items:center}
+  .pane.poster img{width:auto;height:72vh;max-width:100%;aspect-ratio:2/3;object-fit:cover}
   #badge{position:fixed;left:2.81vw;bottom:2.50vw;display:none;max-width:70vw;
     background:rgba(16,16,20,.88);border:0.16vw solid #f2f2f2;border-radius:0.62vw;
     padding:1.09vw 1.72vw;font-size:2.19vw;z-index:6}
@@ -144,6 +146,12 @@ function show(html) {
   badge.style.display = "none";
 }
 function hideOverlay() { overlay.style.display = "none"; }
+// play() returns a promise in cef; pause() interrupting it rejects
+// with AbortError, which is benign here -- swallow it.
+function safePlay() {
+  try { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
+  catch (e) {}
+}
 // pip on/off is pure css on the playing element: no src change, no
 // reload, playback position untouched.
 function setPip(now) {
@@ -307,13 +315,13 @@ function renderInspect(st) {
   var meta = [it.year || "", it.duration ? Math.floor(it.duration / 60) + " min" : "",
     it.type || "", it.resume_at > 60 ? "resume at " + Math.floor(it.resume_at / 60) + " min" : ""]
     .filter(Boolean).join(" \u00b7 ");
-  showOverlay('<div class="split"><div class="list">' +
+  show('<div class="split"><div class="grow">' +
     '<div class="kicker">from the shelf</div>' +
     '<div class="query">' + esc(it.title || "") + "</div>" +
     '<div class="sub">' + esc(meta) + "</div>" +
     '<div class="sub">' + esc(it.overview || "") + "</div>" +
-    '<div class="foot">use the case again to insert it</div></div>' +
-    '<div class="pane">' + (it.poster ?
+    '<div class="sub" style="margin-top:2vw">use the case again to insert it</div></div>' +
+    '<div class="pane poster">' + (it.poster ?
       '<img src="' + esc(it.poster) + '" alt="">' : "") +
     "</div></div>");
 }
@@ -366,18 +374,18 @@ window.gmpPlayer = {
     var apply = function () {
       v.removeEventListener("loadedmetadata", apply);
       if (offset && offset > 0) v.currentTime = offset;
-      if (paused) { v.pause(); } else { v.play(); }
+      if (paused) { v.pause(); } else { safePlay(); }
     };
     if (v.readyState >= 1 && v.currentSrc === url) {
       if (offset && Math.abs(v.currentTime - offset) > 0.5) v.currentTime = offset;
-      if (paused) { v.pause(); } else { v.play(); }
+      if (paused) { v.pause(); } else { safePlay(); }
     } else {
       v.addEventListener("loadedmetadata", apply);
     }
     emit("play-requested", { url: url, offset: offset || 0 });
   },
   pause: function () { v.pause(); },
-  resume: function () { v.play(); },
+  resume: function () { safePlay(); },
   seek: function (t) { v.currentTime = t; },
   setRate: function (r) { v.playbackRate = r; },
   setVolume: function (x) { v.volume = Math.max(0, Math.min(1, x)); },

@@ -547,11 +547,17 @@ if CLIENT then
 				render.DrawQuad(b1, b2, b3, b4, Color(18, 18, 20))
 				render.DrawQuad(b4, b3, b2, b1, Color(18, 18, 20))
 			end
+			-- front face only: from behind, the html quad showed
+			-- mirrored/upside-down through the model (oz 02:02).
+			-- gate on viewer side; pane backing stays visible.
+			local viewerFront = (EyePos() - center)
+				:Dot(self:GetForward()) > 0
+			if not viewerFront then return end
 			render.SetMaterial(target.Mat)
 			-- letterboxed display rect centered in the pane
 			local tl, tr, br, bl = corners(center, dw, dh)
 			local normal = self:GetForward()
-			mesh.Begin(MATERIAL_QUADS, 2)
+			mesh.Begin(MATERIAL_QUADS, 1)
 				mesh.Position(tl) mesh.Normal(normal)
 				mesh.TexCoord(0, 0, 0) mesh.AdvanceVertex()
 				mesh.Position(tr) mesh.Normal(normal)
@@ -560,16 +566,6 @@ if CLIENT then
 				mesh.TexCoord(0, u1, v1) mesh.AdvanceVertex()
 				mesh.Position(bl) mesh.Normal(normal)
 				mesh.TexCoord(0, 0, v1) mesh.AdvanceVertex()
-				-- reversed winding twin: visible from behind too,
-				-- no CullMode enum needed
-				mesh.Position(bl) mesh.Normal(normal)
-				mesh.TexCoord(0, 0, v1) mesh.AdvanceVertex()
-				mesh.Position(br) mesh.Normal(normal)
-				mesh.TexCoord(0, u1, v1) mesh.AdvanceVertex()
-				mesh.Position(tr) mesh.Normal(normal)
-				mesh.TexCoord(0, u1, 0) mesh.AdvanceVertex()
-				mesh.Position(tl) mesh.Normal(normal)
-				mesh.TexCoord(0, 0, 0) mesh.AdvanceVertex()
 			mesh.End()
 		end
 	end
