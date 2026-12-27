@@ -32,7 +32,7 @@ function GMP.Base() return GMP.NormalizeBase(GMP.Backend:GetString()) end
 function GMP.Log(fmt, ...) MsgN(string.format("[gmp] " .. fmt, ...)) end
 -- bump on every lua change: dev-fetch freshness is otherwise unprovable
 -- from a console paste (stale lua = identical symptoms to live bugs)
-GMP.LuaVersion = "2026-12-26-pip1"
+GMP.LuaVersion = "2026-12-26-drawscreen1"
 GMP.Log("lua version %s realm=%s", GMP.LuaVersion,
 	CLIENT and "client" or "server")
 
@@ -675,8 +675,14 @@ if CLIENT then
 		if not IsValid(ply) then return nil end
 		local eye, aim = ply:EyePos(), ply:GetAimVector()
 		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
-			local center = ent:GetPos() + ent:GetForward() * 13
-				+ ent:GetUp() * 37.6
+			-- per-entity quad: tv preset or drawn pane rectangle
+			local center, qw, qh
+			if ent.GetQuad then center, qw, qh = ent:GetQuad()
+			else
+				center = ent:GetPos() + ent:GetForward() * 13
+					+ ent:GetUp() * 37.6
+				qw, qh = 112, 66
+			end
 			local normal = ent:GetForward()
 			local denom = aim:Dot(normal)
 			if denom < -0.01 then -- facing the screen front
@@ -685,9 +691,9 @@ if CLIENT then
 					local rel = (eye + aim * t) - center
 					local right = rel:Dot(ent:GetRight())
 					local up = rel:Dot(ent:GetUp())
-					if math.abs(right) <= 56
-						and math.abs(up) <= 33 then
-						return ent, right, up
+					if math.abs(right) <= qw / 2
+						and math.abs(up) <= qh / 2 then
+						return ent, right, up, qw, qh
 					end
 				end
 			end
@@ -698,9 +704,9 @@ if CLIENT then
 		if not GMP.TV or not GMP.TV.results or #GMP.TV.results == 0 then
 			return nil
 		end
-		local ent, _, up = tvLookQuad()
+		local ent, _, up, _, qh = tvLookQuad()
 		if not ent then return nil end
-		local v = 0.5 - up / 66 -- 0 top, 1 bottom
+		local v = 0.5 - up / qh -- 0 top, 1 bottom
 		-- header ~22.3% of height, rows 11.1% each, 6 shown;
 		-- mirrors player/index.html layout
 		local row = math.floor((v - 0.223) / 0.111)
@@ -710,15 +716,23 @@ if CLIENT then
 		return row
 	end
 	local useWasDown = false
+	local lastLookRow = nil
 	hook.Add("Think", "gmp_tv_look", function()
 		if not GMP.TV or not GMP.Capture
 			or GMP.Capture.phase ~= "results" then
-			useWasDown = input.IsKeyDown(KEY_E) return
+			useWasDown = input.IsKeyDown(KEY_E)
+			lastLookRow = nil
+			return
 		end
+		-- hover sets highlight only when aim moves to a new row;
+		-- continuous look-tracking must not fight the wheel, which
+		-- is what scrolls the list (oz, 2026-12-26). wheel selection
+		-- stands until aim deliberately moves to another row.
 		local row = tvLookRow()
-		if row ~= nil and row ~= (GMP.TV.selected or 0) then
+		if row ~= nil and row ~= lastLookRow then
 			GMP.TVSetSelected(row)
 		end
+		lastLookRow = row
 		local useDown = input.IsKeyDown(KEY_E)
 		if useDown and not useWasDown and row ~= nil then
 			GMP.TVQueueSelected()
@@ -751,12 +765,25 @@ if CLIENT then
 			GMP.EndCapture()
 			return true
 		end
+		-- left click selects the looked-at/highlighted result.
+		-- narrow eat: +attack only, only while looking at a screen
+		-- in results phase; everything else keeps working.
+		if pressed and string.match(bind, "^%+attack")
+			and tvLookQuad() then
+			local row = tvLookRow()
+			GMP.Log("click select row=%s selected=%d",
+				tostring(row), GMP.TV.selected or 0)
+			if row ~= nil then GMP.TVSetSelected(row) end
+			GMP.TVQueueSelected()
+			return true
+		end
 		local dir = (bind == "invnext" or bind == "mwheeldown") and 1
 			or (bind == "invprev" or bind == "mwheelup") and -1 or 0
 		if dir ~= 0 then
-			if not tvLookQuad() then return end
-			-- wheel binds may fire press+release; one notch, one step
-			if CurTime() - lastWheel > 0.03 then
+			-- wheel is captured for the whole results phase: it
+			-- scrolls the list, never switches weapons (oz,
+			-- 2026-12-26). press+release deduped, one notch one step.
+			if pressed and CurTime() - lastWheel > 0.03 then
 				lastWheel = CurTime()
 				GMP.Log("wheel %s: highlight -> %d", bind,
 					math.Clamp((GMP.TV.selected or 0) + dir, 0,
@@ -907,3 +934,232 @@ if SERVER then
 	end
 end
 scripted_ents.Register(COMPUTER, "gmp_computer")
+
+-- draw-a-screen tool (oz, 2026-12-26): aim at a wall, click one
+-- corner, drag, release at the opposite corner; a pane of that size
+-- appears and the video is sized to it. projector on any wall; the tv
+-- entity is the preset. registered into the toolgun's tool table from
+-- autorun because dev-fetch delivers exactly two files and the
+-- bootstrap on the host must not need updating. autorun runs before
+-- weapons on a normal install, so registration retries until the
+-- toolgun table exists; dev-fetch runs late and registers at once.
+local PANE_MIN, PANE_MAX, PANE_CAP = 24, 600, 8
+local drags = {} -- owner -> { corner, normal } per realm
+
+local function paneBasis(normal, owner)
+	local up = Vector(0, 0, 1)
+	if math.abs(normal.z) > 0.9 then -- floor/ceiling: up = facing
+		up = IsValid(owner) and owner:GetForward() or Vector(1, 0, 0)
+	end
+	up = up - normal * up:Dot(normal)
+	up:Normalize()
+	local right = normal:Cross(up) -- facing +x, right is -y
+	return right, up
+end
+-- corners -> center, w, h, angles. pure geometry, mirrored in the
+-- local check script; clamps size, keeps midpoint.
+local function paneRect(a, b, normal, owner)
+	local right, up = paneBasis(normal, owner)
+	-- project b onto a's plane: corners must be coplanar
+	b = b - normal * (b - a):Dot(normal)
+	local center = (a + b) / 2
+	local w = math.Clamp(math.abs((b - a):Dot(right)), PANE_MIN, PANE_MAX)
+	local h = math.Clamp(math.abs((b - a):Dot(up)), PANE_MIN, PANE_MAX)
+	local m = Matrix()
+	m:SetForward(normal) m:SetRight(right) m:SetUp(up)
+	return center, w, h, m:GetAngles()
+end
+GMP.PaneRect = paneRect
+
+local function ownerTrace(owner)
+	local tr = util.TraceLine({ start = owner:EyePos(),
+		endpos = owner:EyePos() + owner:GetAimVector() * 1500,
+		filter = owner })
+	return tr
+end
+
+local function finishDrag(owner)
+	local drag = drags[owner]
+	drags[owner] = nil
+	if not drag or not IsValid(owner) then return end
+	local tr = ownerTrace(owner)
+	if not tr.Hit then return end
+	if CLIENT then return end -- server creates; client was previewing
+	if GMP.AdminOnly:GetBool() and not owner:IsAdmin() then
+		owner:ChatPrint("[gmp] admins only on this server") return
+	end
+	if tr.HitNormal:Dot(drag.normal) < 0.99 then
+		owner:ChatPrint("[gmp] corners must be on the same wall")
+		return
+	end
+	if owner:GetPos():Distance(drag.corner) > 1500
+		or owner:GetPos():Distance(tr.HitPos) > 1500 then
+		owner:ChatPrint("[gmp] pane too far away") return
+	end
+	local mine = 0
+	for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
+		if ent.GMPOwner == owner then mine = mine + 1 end
+	end
+	if mine >= PANE_CAP then
+		owner:ChatPrint("[gmp] pane limit reached (reload clears yours)")
+		return
+	end
+	local center, w, h, ang = paneRect(drag.corner, tr.HitPos,
+		drag.normal, owner)
+	local ent = ents.Create("gmp_screen")
+	if not IsValid(ent) then return end
+	ent:SetIsPane(true)
+	ent:SetPaneW(w) ent:SetPaneH(h)
+	ent:SetPos(center + drag.normal * 1) -- proud of the wall, no z-fight
+	ent:SetAngles(ang)
+	ent.GMPOwner = owner
+	ent:Spawn()
+	ent:Activate()
+	undo.Create("gmp pane")
+		undo.AddEntity(ent)
+		undo.SetPlayer(owner)
+	undo.Finish()
+	GMP.Log("pane drawn %dx%d by %s", math.Round(w), math.Round(h),
+		owner:Nick())
+end
+
+if CLIENT then
+	language.Add("tool.gmp_draw_screen.name", "draw screen")
+	language.Add("tool.gmp_draw_screen.desc",
+		"drag corner to corner on a wall; the video is sized to the pane")
+	language.Add("tool.gmp_draw_screen.left",
+		"click one corner, drag, release at the opposite corner")
+	language.Add("tool.gmp_draw_screen.right", "remove a drawn pane")
+	language.Add("tool.gmp_draw_screen.reload", "clear your panes")
+	-- live preview rectangle while dragging
+	hook.Add("PostDrawTranslucentRenderables", "gmp_pane_preview",
+		function(_, sky)
+			if sky then return end
+			local ply = LocalPlayer()
+			local drag = IsValid(ply) and drags[ply]
+			if not drag then return end
+			local tr = ownerTrace(ply)
+			if not tr.Hit then return end
+			local center, w, h = paneRect(drag.corner, tr.HitPos,
+				drag.normal, ply)
+			local right, up = paneBasis(drag.normal, ply)
+			local c = center + drag.normal * 1.2
+			render.DrawQuadEasy(c, drag.normal, w, h,
+				Color(120, 220, 160, 60), 180)
+			render.SetColorMaterial()
+			local corners = {
+				c - right * w / 2 - up * h / 2,
+				c + right * w / 2 - up * h / 2,
+				c + right * w / 2 + up * h / 2,
+				c - right * w / 2 + up * h / 2,
+			}
+			for i = 1, 4 do
+				render.DrawBeam(corners[i], corners[i % 4 + 1], 1.5,
+					0, 1, Color(120, 220, 160))
+			end
+			local ang = ply:EyeAngles()
+			cam.Start3D2D(c, Angle(0, ang.y - 90, 90), 0.15)
+				draw.SimpleTextOutlined(
+					string.format("%d x %d", math.Round(w),
+						math.Round(h)),
+					"DermaLarge", 0, 0, color_white,
+					TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER, 2,
+					color_black)
+			cam.End3D2D()
+		end)
+end
+
+local function registerDrawTool()
+	local stored = weapons.GetStored("gmod_tool")
+	if not stored or not stored.Tool then return false end
+	if stored.Tool.gmp_draw_screen then return true end
+	-- inherit ToolObj methods from an existing tool object; ToolObj
+	-- itself is nil after stools load
+	local base
+	for _, tool in pairs(stored.Tool) do base = tool break end
+	if not base then return false end
+	local TOOL = setmetatable({}, { __index = base })
+	TOOL.Mode = "gmp_draw_screen"
+	TOOL.Category = "gmp"
+	TOOL.Name = "#tool.gmp_draw_screen.name"
+	TOOL.Command = nil
+	TOOL.ConfigName = "gmp_draw_screen"
+	TOOL.ClientConVar = {}
+	TOOL.LeftClickAutomatic = false
+	function TOOL:LeftClick(trace)
+		local owner = self:GetOwner()
+		if not IsValid(owner) or not trace.Hit then return false end
+		if trace.Entity and trace.Entity:IsPlayer() then return false end
+		drags[owner] = { corner = trace.HitPos,
+			normal = trace.HitNormal }
+		return true
+	end
+	function TOOL:Think()
+		local owner = self:GetOwner()
+		if IsValid(owner) and drags[owner]
+			and not owner:KeyDown(IN_ATTACK) then
+			finishDrag(owner)
+		end
+	end
+	function TOOL:RightClick(trace)
+		if CLIENT then return true end
+		local owner = self:GetOwner()
+		if not IsValid(owner) then return false end
+		-- panes are SOLID_NONE, so find by point-in-quad, not trace ent
+		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
+			if ent.GetIsPane and ent:GetIsPane()
+				and (ent.GMPOwner == owner or owner:IsAdmin()) then
+				local center, w, h = ent:GetQuad()
+				local rel = trace.HitPos - center
+				if math.abs(rel:Dot(ent:GetForward())) < 8
+					and math.abs(rel:Dot(ent:GetRight())) <= w / 2
+					and math.abs(rel:Dot(ent:GetUp())) <= h / 2 then
+					ent:Remove()
+					GMP.Log("pane removed by %s", owner:Nick())
+					return true
+				end
+			end
+		end
+		return false
+	end
+	function TOOL:Reload()
+		if CLIENT then return true end
+		local owner = self:GetOwner()
+		if not IsValid(owner) then return false end
+		local n = 0
+		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
+			if ent.GMPOwner == owner then ent:Remove() n = n + 1 end
+		end
+		GMP.Log("cleared %d panes for %s", n, owner:Nick())
+		return true
+	end
+	function TOOL:Holster()
+		local owner = self:GetOwner()
+		if IsValid(owner) then drags[owner] = nil end
+	end
+	function TOOL.BuildCPanel(panel)
+		if panel.Help then
+			panel:Help("click one corner of the screen on a wall, "
+				.. "drag, release at the opposite corner. right-click "
+				.. "removes a pane, reload clears yours. panes mirror "
+				.. "the same queue as the tv.")
+		end
+	end
+	stored.Tool.gmp_draw_screen = TOOL
+	if CLIENT and not GMP.DrawToolMenuAdded then
+		GMP.DrawToolMenuAdded = true
+		spawnmenu.AddToolMenuOption("Main", "gmp", "gmp_draw_screen",
+			"draw screen", "gmod_toolmode gmp_draw_screen",
+			"gmp_draw_screen", TOOL.BuildCPanel)
+	end
+	GMP.Log("draw screen tool registered realm=%s",
+		CLIENT and "client" or "server")
+	return true
+end
+if not registerDrawTool() then
+	timer.Create("gmp_register_draw_tool", 1, 0, function()
+		if registerDrawTool() then
+			timer.Remove("gmp_register_draw_tool")
+		end
+	end)
+end

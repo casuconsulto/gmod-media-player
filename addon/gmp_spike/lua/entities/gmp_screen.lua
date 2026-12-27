@@ -11,20 +11,47 @@ ENT.Category = "gmp"
 ENT.Spawnable = true
 ENT.AdminOnly = false
 
+-- one entity, two shapes: tv preset (rt_screen model, fixed quad) and
+-- drawn pane (toolgun drag on a wall, quad = drawn rectangle, no
+-- model). both mirror the same queue/clock state; panes are just
+-- screens with networked size. letterbox is the page's object-fit.
+function ENT:SetupDataTables()
+	self:NetworkVar("Bool", 0, "IsPane")
+	self:NetworkVar("Float", 0, "PaneW")
+	self:NetworkVar("Float", 1, "PaneH")
+end
+function ENT:GetQuad()
+	if self.GetIsPane and self:GetIsPane() then
+		return self:GetPos(), math.max(8, self:GetPaneW() or 112),
+			math.max(8, self:GetPaneH() or 66)
+	end
+	return self:GetPos() + self:GetForward() * 13
+		+ self:GetUp() * 37.6, 112, 66
+end
+
 function ENT:Initialize()
 	self:SetModel("models/props_phx/rt_screen.mdl")
-	self:SetModelScale(2)
-	self:DrawShadow(true)
+	local pane = self.GetIsPane and self:GetIsPane()
+	self:SetModelScale(pane and 0.01 or 2)
+	self:DrawShadow(not pane)
 	if SERVER then
-		self:PhysicsInit(SOLID_VPHYSICS)
-		self:SetMoveType(MOVETYPE_VPHYSICS)
-		self:SetSolid(SOLID_VPHYSICS)
-		local phys = self:GetPhysicsObject()
-		-- frozen upright: awake thin screen topples flat and reads invisible
-		if IsValid(phys) then phys:EnableMotion(false) end
+		if pane then
+			self:SetMoveType(MOVETYPE_NONE)
+			self:SetSolid(SOLID_NONE)
+		else
+			self:PhysicsInit(SOLID_VPHYSICS)
+			self:SetMoveType(MOVETYPE_VPHYSICS)
+			self:SetSolid(SOLID_VPHYSICS)
+			local phys = self:GetPhysicsObject()
+			-- frozen upright: awake thin screen topples flat and
+			-- reads invisible
+			if IsValid(phys) then phys:EnableMotion(false) end
+		end
 		self:SetUseType(SIMPLE_USE)
 	else
-		self:SetRenderBounds(Vector(-80, -80, -60), Vector(80, 80, 60))
+		local _, w, h = self:GetQuad()
+		local r = math.max(w, h)
+		self:SetRenderBounds(Vector(-r, -r, -r), Vector(r, r, r))
 		self:OpenPlayer()
 	end
 end
@@ -241,9 +268,11 @@ if CLIENT then
 	end
 
 	function ENT:Draw()
-		-- physical model first, html as a quad on its front face;
-		-- material-override over the whole model garbles the page
-		self:DrawModel()
+		-- physical model first (tv only; drawn pane is frameless),
+		-- html as a quad on its front face; material-override over
+		-- the whole model garbles the page
+		local pane = self.GetIsPane and self:GetIsPane()
+		if not pane then self:DrawModel() end
 		if IsValid(self.Panel) then self.Panel:UpdateHTMLTexture() end
 		if not self.Mat and IsValid(self.Panel) then
 			self.Mat = self.Panel:GetHTMLMaterial()
@@ -255,9 +284,7 @@ if CLIENT then
 			-- center is fwd 6.5, right ~0, up 18.8. model scale is 2,
 			-- so double every number. entity origin is below the face;
 			-- quad at origin hangs down-left out of the frame.
-			local center = self:GetPos()
-				+ self:GetForward() * 13
-				+ self:GetUp() * 37.6
+			local center, qw, qh = self:GetQuad()
 			-- html material texture is power-of-two padded: panel is
 			-- 1280x720, texture 2048x1024, page occupies top-left
 			-- 62.5% x 70.3%. mapping the full texture onto the quad
@@ -283,7 +310,14 @@ if CLIENT then
 				m:SetScale(Vector(u1, v1, 1))
 				self.Mat:SetMatrix("$basetexturetransform", m)
 			end
-			render.DrawQuadEasy(center, self:GetForward(), 112, 66,
+			if pane then
+				-- thin dark backing slightly larger, so the pane
+				-- reads as a surface on the wall, not a decal
+				render.DrawQuadEasy(center - self:GetForward() * 0.5,
+					self:GetForward(), qw + 4, qh + 4,
+					Color(18, 18, 20), 180)
+			end
+			render.DrawQuadEasy(center, self:GetForward(), qw, qh,
 				Color(255, 255, 255), 180)
 		end
 	end
