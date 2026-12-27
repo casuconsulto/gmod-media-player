@@ -156,8 +156,15 @@ if CLIENT then
 		end
 		if self.Mat then
 			render.SetMaterial(self.Mat)
-			local pos = self:GetPos() + self:GetForward() * 3
-			render.DrawQuadEasy(pos, self:GetForward(), 108, 62,
+			-- rt_screen screen face (gm-mediaplayer model config):
+			-- 56x33, top-left at fwd 6.5 / right 27.9 / up 35.3, so
+			-- center is fwd 6.5, right ~0, up 18.8. model scale is 2,
+			-- so double every number. entity origin is below the face;
+			-- quad at origin hangs down-left out of the frame.
+			local pos = self:GetPos()
+				+ self:GetForward() * 13
+				+ self:GetUp() * 37.6
+			render.DrawQuadEasy(pos, self:GetForward(), 112, 66,
 				Color(255, 255, 255), 180)
 		end
 	end
