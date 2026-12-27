@@ -12,7 +12,7 @@ rm -rf "$stage" dist/gmp-backend-windows.zip
 mkdir -p "$stage/player"
 
 (cd backend && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 "$GO" build -trimpath -ldflags="-s -w -X main.version=$version" -o "../$stage/gmpd.exe" .)
-cp player/index.html "$stage/player/"
+cp backend/player/index.html "$stage/player/"
 cp packaging/windows/start.ps1 packaging/windows/install-deps.ps1 "$stage/"
 cp packaging/windows/HOST-INSTALL.md "$stage/README.md"
 printf '%s' "$version" > "$stage/version.txt"

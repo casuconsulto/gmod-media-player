@@ -62,6 +62,12 @@ if CLIENT then
 		panel:SetVisible(true)
 		self.Panel = panel
 		local ent = self
+		-- js errors land in console with [gmp] instead of silence:
+		-- an old player page (backend not restarted) is exactly the
+		-- failure that read as a black tv on 2026-12-26
+		panel.ConsoleMessage = function(_, msg)
+			GMP.Log("player page: %s", tostring(msg))
+		end
 		panel.OnBeginLoadingDocument = function()
 			panel:AddFunction("gmp", "onEvent", function(kind, json)
 				ent:OnPlayerEvent(kind, json)
@@ -74,7 +80,11 @@ if CLIENT then
 		end
 		local base = GMP.Base()
 		if base ~= "" then
-			panel:OpenURL(base .. "/player/index.html")
+			-- cache-bust: cef must never serve a stale player page
+			-- against new lua
+			local url = base .. "/player/index.html?v=" .. os.time()
+			GMP.Log("screen opening player page %s", url)
+			panel:OpenURL(url)
 		else
 			GMP.Log("gmp_backend unset; set it then respawn the screen")
 		end
@@ -82,6 +92,22 @@ if CLIENT then
 
 	function ENT:OnPlayerEvent(kind, json)
 		local data = util.JSONToTable(json or "") or {}
+		if kind == "ready" then
+			local feats = data.features or {}
+			local hasStates = false
+			for _, f in ipairs(feats) do
+				if f == "showState" then hasStates = true end
+			end
+			GMP.Log("player page ready, features=%s",
+				util.TableToJSON(feats))
+			if not hasStates then
+				GMP.Log("player page is OLD (no tv states): restart "
+					.. "start.ps1 on the host so the backend self-updates")
+				chat.AddText(Color(255, 180, 80), "[gmp] ",
+					color_white, "player page is old — restart start.ps1 "
+					.. "on the host computer, then respawn the screen")
+			end
+		end
 		if kind == "probe" then
 			local ct = data.canPlayType or {}
 			self.CodecLine = (ct["h264+aac"] ~= "" and ct["h264+aac"] ~= nil)
@@ -105,7 +131,11 @@ if CLIENT then
 	-- > idle. key covers everything rendered, progress included, so
 	-- loading updates actually reach the page.
 	function ENT:ApplyState(force)
-		if not IsValid(self.Panel) or not self.Ready then return end
+		if not IsValid(self.Panel) or not self.Ready then
+			-- replayed by OnDocumentReady -> ApplyState(true)
+			GMP.Log("tv state held: panel not ready yet")
+			return
+		end
 		local now = GMP.Now
 		local item = now.item
 		local queue = {}
@@ -133,6 +163,10 @@ if CLIENT then
 			.. tostring(now.started_at) .. "|" .. tostring(now.offset_at_start)
 		if not force and key == self.AppliedKey then return end
 		self.AppliedKey = key
+		if st.mode ~= self.LoggedMode then
+			self.LoggedMode = st.mode
+			GMP.Log("tv state -> %s", st.mode)
+		end
 		local panel = self.Panel
 		if st.mode == "playing" then
 			self.WasPlaying = true
@@ -148,12 +182,16 @@ if CLIENT then
 					now.state == "paused" and "true" or "false"))
 			end
 			panel:RunJavascript(string.format(
-				"gmpPlayer.showState(JSON.parse(%s))",
+				"(window.gmpPlayer&&gmpPlayer.showState)"
+				.. "?gmpPlayer.showState(JSON.parse(%s))"
+				.. ":console.error('[gmp] no showState on player page')",
 				jsString(util.TableToJSON(st))))
 		else
 			if st.mode ~= "searching" then self.WasPlaying = false end
 			panel:RunJavascript(string.format(
-				"gmpPlayer.showState(JSON.parse(%s))",
+				"(window.gmpPlayer&&gmpPlayer.showState)"
+				.. "?gmpPlayer.showState(JSON.parse(%s))"
+				.. ":console.error('[gmp] no showState on player page')",
 				jsString(util.TableToJSON(st))))
 		end
 	end
@@ -215,7 +253,7 @@ if SERVER then
 	-- display and selection live on the tv either way.
 	function ENT:AcceptInput(name, activator)
 		if name == "Use" and IsValid(activator) and activator:IsPlayer() then
-			activator:SendLua("GMP.OpenComputer()")
+			activator:SendLua("GMP.StartCapture()")
 		end
 	end
 end

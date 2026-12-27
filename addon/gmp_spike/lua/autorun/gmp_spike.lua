@@ -314,162 +314,217 @@ if CLIENT then
 		end
 	end)
 
-	-- hdmi: the computer is input, the tv is display. while the panel
-	-- is open, GMP.TV holds the search state every screen renders;
-	-- closing it (or queueing) hands the tv back to playback state.
+	-- hdmi, no menu: look at the computer, press e, keystrokes are
+	-- captured in-world and typed onto the tv letter by letter.
+	-- enter submits -> results page on tv, capture released, look at
+	-- a result + e queues it. escape cancels. bystanders see all of it.
 	GMP.TV = nil
+	GMP.Capture = nil -- { phase = "typing" | "results" }
 	function GMP.PushTV()
-		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
+		local screens = ents.FindByClass("gmp_screen")
+		if GMP.TV then
+			GMP.Log("tv push mode=%s phase=%s query=%q results=%d screens=%d",
+				tostring(GMP.TV.mode), tostring(GMP.TV.phase),
+				tostring(GMP.TV.query or ""),
+				GMP.TV.results and #GMP.TV.results or 0, #screens)
+		end
+		for _, ent in ipairs(screens) do
 			if ent.ApplyState then ent:ApplyState(true) end
 		end
 	end
 
-	-- request computer ui: panel is the keyboard for now; query and
-	-- results render live on the tv. literal world-keyboard typing is
-	-- a later pass.
-	local frameRef
-	function GMP.OpenComputer()
-		if IsValid(frameRef) then frameRef:Remove() end
-		local frame = vgui.Create("DFrame")
-		frameRef = frame
-		frame:SetTitle("request computer — search shows on the tv")
-		frame:SetSize(560, 520) frame:Center() frame:MakePopup()
-		local entry = vgui.Create("DTextEntry", frame)
-		entry:Dock(TOP)
-		entry:SetPlaceholderText("type what you want to watch, or paste a youtube url")
-		entry:RequestFocus()
-		local list = vgui.Create("DListView", frame)
-		list:Dock(FILL)
-		list:AddColumn("title")
-		list:AddColumn("length"):SetFixedWidth(70)
-		list:AddColumn("channel"):SetFixedWidth(130)
-		local results = {}
-		local selected = 0 -- 0-based, mirrors tv highlight
-		GMP.TV = { mode = "searching", query = "", results = {},
-			selected = 0, searching = false }
+	local function isURL(text)
+		return string.find(text, "youtube%.") or string.find(text, "youtu%.be")
+	end
+	local searchSeq = 0
+	local function doSearch(text)
+		if not GMP.TV then return end
+		searchSeq = searchSeq + 1
+		GMP.TV.seq = searchSeq
+		GMP.TV.searching = true
+		GMP.TV.error = nil
 		GMP.PushTV()
-
-		local function isURL(text)
-			return string.find(text, "youtube%.") or string.find(text, "youtu%.be")
+		GMP.Log("search submit query=%q seq=%d", text, searchSeq)
+		net.Start("gmp_search") net.WriteString(text) net.SendToServer()
+	end
+	local function queueResult(i)
+		if not GMP.TV or not GMP.TV.results then return end
+		local r = GMP.TV.results[i + 1]
+		if not r then return end
+		GMP.Log("queue selected #%d %s", i + 1, tostring(r.title))
+		sendCmd("queue", "https://www.youtube.com/watch?v=" .. r.video_id)
+		GMP.EndCapture(true)
+	end
+	GMP.TVQueueSelected = function()
+		if GMP.TV then queueResult(GMP.TV.selected or 0) end
+	end
+	GMP.TVSetSelected = function(i)
+		if not GMP.TV or not GMP.TV.results or #GMP.TV.results == 0 then
+			return
 		end
-		local function queueResult(i)
-			local r = results[i + 1]
-			if not r then return end
-			sendCmd("queue", "https://www.youtube.com/watch?v=" .. r.video_id)
-			frame:Close()
-		end
-		-- look-to-select on the tv reaches back through these
-		GMP.TVQueueSelected = function() queueResult(selected) end
-		GMP.TVSetSelected = function(i)
-			if #results == 0 then return end
-			selected = math.Clamp(i, 0, #results - 1)
-			list:SelectItem(list:GetLine(selected + 1))
-			if GMP.TV then
-				GMP.TV.selected = selected
-				GMP.PushTV()
-			end
-		end
-		local searchSeq = 0
-		local function doSearch(text)
-			searchSeq = searchSeq + 1
-			local seq = searchSeq
-			GMP.TV.searching = true
-			GMP.TV.error = nil
-			GMP.PushTV()
-			net.Start("gmp_search") net.WriteString(text) net.SendToServer()
-			-- stale-response guard lives in the results handler via seq
-			GMP.TV.seq = seq
-		end
-		local function submit()
-			local text = string.Trim(entry:GetValue())
-			if text == "" then return end
-			if isURL(text) then
-				sendCmd("queue", text) frame:Close() return
-			end
-			if #results > 0 and GMP.TV.query == text then
-				queueResult(selected) return
-			end
-			doSearch(text)
-		end
-		entry.OnEnter = submit
-		-- live typing -> tv query, debounced live search
-		entry.OnChange = function()
-			local text = entry:GetValue()
-			if not GMP.TV then return end
-			GMP.TV.query = text
-			GMP.PushTV()
-			local trimmed = string.Trim(text)
-			if #trimmed >= 2 and not isURL(trimmed) then
-				timer.Create("gmp_tv_search", 0.45, 1, function()
-					if IsValid(frame) and GMP.TV
-						and string.Trim(entry:GetValue()) == trimmed then
-						doSearch(trimmed)
-					end
-				end)
-			end
-		end
-		entry.OnKeyCodeTyped = function(_, code)
-			if code == KEY_DOWN or code == KEY_UP then
-				if #results == 0 then return end
-				selected = math.Clamp(
-					selected + (code == KEY_DOWN and 1 or -1),
-					0, #results - 1)
-				list:SelectItem(list:GetLine(selected + 1))
-				if GMP.TV then
-					GMP.TV.selected = selected
-					GMP.PushTV()
-				end
-			end
-		end
-		local btn = vgui.Create("DButton", frame)
-		btn:Dock(BOTTOM) btn:SetText("search / queue selected (enter)")
-		btn.DoClick = submit
-		list.OnRowSelected = function(_, index)
-			selected = index - 1
-			if GMP.TV then
-				GMP.TV.selected = selected
-				GMP.PushTV()
-			end
-		end
-		list.DoDoubleClick = function(_, index) queueResult(index - 1) end
-		net.Receive("gmp_search_results", function()
-			if not IsValid(frame) then return end
-			local data = util.JSONToTable(net.ReadString()) or {}
-			if GMP.TV then GMP.TV.searching = false end
-			if data.error then
-				results = {}
-				if GMP.TV then
-					GMP.TV.results = {}
-					GMP.TV.error = data.error
-					GMP.PushTV()
-				end
-				return
-			end
-			results = data
-			selected = 0
-			list:Clear()
-			for _, r in ipairs(results) do
-				list:AddLine(r.title,
-					string.format("%d:%02d", math.floor((r.duration or 0) / 60),
-						math.floor((r.duration or 0) % 60)),
-					r.channel or "")
-			end
-			if #results > 0 then list:SelectItem(list:GetLine(1)) end
-			if GMP.TV then
-				GMP.TV.results = results
-				GMP.TV.selected = 0
-				GMP.TV.error = nil
-				GMP.PushTV()
-			end
-		end)
-		frame.OnClose = function()
-			timer.Remove("gmp_tv_search")
+		local sel = math.Clamp(i, 0, #GMP.TV.results - 1)
+		if sel == GMP.TV.selected then return end
+		GMP.TV.selected = sel
+		GMP.PushTV()
+	end
+	-- escape drops out of typing but the session persists: query
+	-- stays on the tv, walk back + e resumes where you left off.
+	-- enter/queue clears it; delete key clears the query outright.
+	function GMP.EndCapture(clear)
+		timer.Remove("gmp_tv_search")
+		GMP.Capture = nil
+		if clear or not GMP.TV or (GMP.TV.query or "") == "" then
 			GMP.TV = nil
-			GMP.TVQueueSelected = nil
-			GMP.TVSetSelected = nil
+			GMP.Log("capture ended, tv back to playback state")
+		else
+			GMP.Log("capture paused, query preserved: %q", GMP.TV.query)
+		end
+		GMP.PushTV()
+	end
+	function GMP.StartCapture()
+		GMP.Capture = { phase = "typing" }
+		if GMP.TV and GMP.TV.mode == "searching" then
+			GMP.TV.phase = "typing"
+			GMP.Log("capture resumed, query: %q", GMP.TV.query or "")
+		else
+			GMP.TV = { mode = "searching", phase = "typing", query = "",
+				results = {}, selected = 0, searching = false }
+			GMP.Log("capture started: type, enter submits, esc pauses")
+		end
+		GMP.PushTV()
+	end
+	-- legacy name: computer/screen use both land here
+	GMP.OpenComputer = GMP.StartCapture
+
+	net.Receive("gmp_search_results", function()
+		local data = util.JSONToTable(net.ReadString()) or {}
+		if not GMP.TV then
+			GMP.Log("search results arrived with no tv state, dropped")
+			return
+		end
+		GMP.TV.searching = false
+		if data.error then
+			GMP.TV.results = {}
+			GMP.TV.error = data.error
+			GMP.Log("search error: %s", tostring(data.error))
+		else
+			GMP.TV.results = data
+			GMP.TV.selected = 0
+			GMP.TV.error = nil
+			GMP.Log("search results: %d", #data)
+		end
+		GMP.PushTV()
+	end)
+
+	-- keycode -> { plain, shifted }
+	local keyChars = {}
+	for i = 0, 25 do
+		local letter = string.char(97 + i)
+		keyChars[_G["KEY_" .. string.upper(letter)]] =
+			{ letter, string.upper(letter) }
+	end
+	local digitShift = { ")", "!", "@", "#", "$", "%", "^", "&", "*", "(" }
+	for i = 0, 9 do
+		keyChars[_G["KEY_" .. i]] = { tostring(i), digitShift[i + 1] }
+		if _G["KEY_PAD_" .. i] then
+			keyChars[_G["KEY_PAD_" .. i]] = { tostring(i), tostring(i) }
+		end
+	end
+	local punct = {
+		KEY_MINUS = { "-", "_" }, KEY_EQUAL = { "=", "+" },
+		KEY_LBRACKET = { "[", "{" }, KEY_RBRACKET = { "]", "}" },
+		KEY_SEMICOLON = { ";", ":" }, KEY_APOSTROPHE = { "'", '"' },
+		KEY_COMMA = { ",", "<" }, KEY_PERIOD = { ".", ">" },
+		KEY_SLASH = { "/", "?" }, KEY_BACKSLASH = { "\\", "|" },
+		KEY_BACKQUOTE = { "`", "~" }, KEY_SPACE = { " ", " " },
+	}
+	for name, pair in pairs(punct) do
+		if _G[name] then keyChars[_G[name]] = pair end
+	end
+
+	local function submitCapture()
+		local text = string.Trim(GMP.TV.query or "")
+		if text == "" then return end
+		if isURL(text) then
+			GMP.Log("queue url typed at computer")
+			sendCmd("queue", text)
+			GMP.EndCapture(true)
+			return
+		end
+		-- enter hands the tv to look-to-select; search first if the
+		-- live results are not for this exact query yet
+		GMP.Capture.phase = "results"
+		GMP.TV.phase = "results"
+		if GMP.TV.searchedFor ~= text then
+			GMP.TV.searchedFor = text
+			doSearch(text)
+		else
 			GMP.PushTV()
 		end
 	end
+	local function typeChanged()
+		GMP.TV.selected = 0
+		GMP.PushTV()
+		local trimmed = string.Trim(GMP.TV.query)
+		if #trimmed >= 2 and not isURL(trimmed) then
+			timer.Create("gmp_tv_search", 0.45, 1, function()
+				if GMP.Capture and GMP.Capture.phase == "typing"
+					and GMP.TV
+					and string.Trim(GMP.TV.query) == trimmed then
+					GMP.TV.searchedFor = trimmed
+					doSearch(trimmed)
+				end
+			end)
+		end
+	end
+
+	hook.Add("PlayerButtonDown", "gmp_capture_keys", function(ply, button)
+		if ply ~= LocalPlayer() or not GMP.Capture then return end
+		if button == KEY_ESCAPE then
+			GMP.EndCapture()
+			return
+		end
+		if GMP.Capture.phase ~= "typing" then return end
+		if button == KEY_ENTER or button == KEY_PAD_ENTER then
+			submitCapture()
+		elseif button == KEY_DELETE then
+			GMP.TV.query = ""
+			GMP.TV.results = {}
+			GMP.TV.searchedFor = nil
+			typeChanged()
+		elseif button == KEY_BACKSPACE then
+			if #GMP.TV.query > 0 then
+				GMP.TV.query = string.sub(GMP.TV.query, 1, -2)
+				typeChanged()
+			end
+		elseif keyChars[button] then
+			local shifted = input.IsKeyDown(KEY_LSHIFT)
+				or input.IsKeyDown(KEY_RSHIFT)
+			if #GMP.TV.query < 200 then
+				GMP.TV.query = GMP.TV.query
+					.. keyChars[button][shifted and 2 or 1]
+				typeChanged()
+			end
+		end
+	end)
+	-- while typing, wasd types: freeze movement and eat binds so the
+	-- query does not walk/fire/switch weapons. look still moves.
+	hook.Add("CreateMove", "gmp_capture_move", function(cmd)
+		if not GMP.Capture or GMP.Capture.phase ~= "typing" then return end
+		cmd:SetForwardMove(0) cmd:SetSideMove(0) cmd:SetUpMove(0)
+		cmd:RemoveKey(IN_FORWARD + IN_BACK + IN_MOVELEFT + IN_MOVERIGHT
+			+ IN_ATTACK + IN_ATTACK2 + IN_USE + IN_JUMP + IN_DUCK
+			+ IN_SPEED + IN_WALK + IN_RELOAD + IN_ZOOM)
+	end)
+	hook.Add("PlayerBindPress", "gmp_capture_binds", function(ply, bind, pressed)
+		if not GMP.Capture then return end
+		if GMP.Capture.phase == "typing" then return true end
+		if pressed and (bind == "cancelselect") then
+			GMP.EndCapture()
+			return true
+		end
+	end)
+
 	-- diegetic selection: while search is on the tv, looking at a
 	-- result row highlights it, use (e) queues it, mouse wheel moves
 	-- the highlight. raycast eye -> screen entity -> quad uv; row
@@ -511,7 +566,10 @@ if CLIENT then
 	end
 	local useWasDown = false
 	hook.Add("Think", "gmp_tv_look", function()
-		if not GMP.TV then useWasDown = false return end
+		if not GMP.TV or not GMP.Capture
+			or GMP.Capture.phase ~= "results" then
+			useWasDown = input.IsKeyDown(KEY_E) return
+		end
 		local row = tvLookRow()
 		if row ~= nil and GMP.TVSetSelected
 			and row ~= (GMP.TV.selected or 0) then
@@ -605,6 +663,21 @@ if CLIENT then
 			end
 		end
 	end
+	function COMPUTER:DrawTranslucent()
+		local ply = LocalPlayer()
+		if not IsValid(ply) or GMP.Capture then return end
+		local tr = util.TraceLine({ start = ply:EyePos(),
+			endpos = ply:EyePos() + ply:GetAimVector() * 200,
+			filter = ply })
+		if tr.Entity ~= self then return end
+		local pos = self:GetPos() + Vector(0, 0, 62)
+		local ang = ply:EyeAngles()
+		cam.Start3D2D(pos, Angle(0, ang.y - 90, 90), 0.12)
+			draw.SimpleTextOutlined("e — type a search on the tv",
+				"DermaLarge", 0, 0, color_white, TEXT_ALIGN_CENTER,
+				TEXT_ALIGN_CENTER, 2, color_black)
+		cam.End3D2D()
+	end
 	function COMPUTER:OnRemove()
 		if self.PartModels then
 			for _, m in pairs(self.PartModels) do
@@ -616,7 +689,7 @@ end
 if SERVER then
 	function COMPUTER:AcceptInput(name, activator)
 		if name == "Use" and IsValid(activator) and activator:IsPlayer() then
-			activator:SendLua("GMP.OpenComputer()")
+			activator:SendLua("GMP.StartCapture()")
 		end
 	end
 end

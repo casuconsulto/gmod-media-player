@@ -6,6 +6,7 @@ package main
 
 import (
 	"crypto/hmac"
+	_ "embed"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -25,6 +26,13 @@ import (
 
 // version is stamped at build time via -ldflags -X main.version=...
 var version = "dev"
+
+// player page is embedded so binary and page can never skew: new lua
+// against an old on-disk page read as a silent black tv (2026-12-26).
+// GMP_PLAYER_DIR still overrides for development.
+//
+//go:embed player/index.html
+var playerPage []byte
 
 type Config struct {
 	Addr          string
@@ -62,7 +70,7 @@ func configFromEnv() Config {
 		ExtractorArgs: os.Getenv("GMP_YTDLP_EXTRACTOR_ARGS"),
 		FfmpegPath:    envOr("GMP_FFMPEG", "ffmpeg"),
 		PublicBase:    strings.TrimSuffix(os.Getenv("GMP_PUBLIC_BASE"), "/"),
-		PlayerDir:     envOr("GMP_PLAYER_DIR", "./player"),
+		PlayerDir:     os.Getenv("GMP_PLAYER_DIR"),
 		TokenFile:     os.Getenv("GMP_TOKEN_FILE"),
 		IdleExit:      time.Duration(envInt64("GMP_IDLE_EXIT_SECONDS", 0)) * time.Second,
 	}
@@ -284,10 +292,7 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth) // unauthenticated minimal: driver verify
 	mux.HandleFunc("GET /.deploy-token", s.handleDeployToken)
-	if _, err := os.Stat(s.cfg.PlayerDir); err == nil {
-		mux.Handle("GET /player/", http.StripPrefix("/player/",
-			http.FileServer(http.Dir(s.cfg.PlayerDir))))
-	}
+	mux.HandleFunc("GET /player/", s.handlePlayer)
 	mux.HandleFunc("POST /resolve", s.auth(s.handleResolve))
 	mux.HandleFunc("POST /search", s.auth(s.handleSearch))
 	mux.HandleFunc("GET /jobs/{id}", s.auth(s.handleJob))
@@ -295,6 +300,19 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /media/{id}", s.handleMedia) // signed url is the auth
 	mux.HandleFunc("HEAD /media/{id}", s.handleMedia)
 	return mux
+}
+
+func (s *Server) handlePlayer(w http.ResponseWriter, r *http.Request) {
+	// never cache: cef holding a stale page against new lua is the
+	// black-tv failure mode
+	w.Header().Set("Cache-Control", "no-store")
+	if s.cfg.PlayerDir != "" {
+		http.StripPrefix("/player/",
+			http.FileServer(http.Dir(s.cfg.PlayerDir))).ServeHTTP(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(playerPage)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

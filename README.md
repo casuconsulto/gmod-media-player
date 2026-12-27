@@ -27,7 +27,7 @@ rip-and-play) is built; jellyfin library shelves are slice 2.
   queue/clock). directory name is a dev-loop artifact; see below.
 - `addon/gmp_dev/` — dev-fetch bootstrap: pulls the addon lua from
   github raw on load / `gmp_reload`. development only, never ship it.
-- `player/index.html` — the bare `<video>` page with the lua bridge.
+- `backend/player/index.html` (embedded in gmpd) — the bare `<video>` page with the lua bridge.
 - `server/serve.py` — static range server from the slice 0 spike.
 
 ## host install (windows)

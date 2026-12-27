@@ -259,3 +259,21 @@ func TestJobExposesStageAndTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestPlayerPageEmbedded(t *testing.T) {
+	s := &Server{cfg: Config{Secret: "x"}}
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, httptest.NewRequest("GET", "/player/index.html", nil))
+	if rec.Code != 200 {
+		t.Fatalf("player page status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"showState", "100vw", "object-fit:contain", "features"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("player page missing %q", want)
+		}
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("player page must be no-store, got %q", rec.Header().Get("Cache-Control"))
+	}
+}

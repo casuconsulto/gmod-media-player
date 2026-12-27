@@ -1,9 +1,10 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>gmp player</title>
 <style>
-  html,body{margin:0;padding:0;background:#000;overflow:hidden;height:100%;
-    font-family:system-ui,sans-serif;color:#f2f2f2}
-  video{width:100%;height:100%;display:block;background:#000}
+  html,body{margin:0;padding:0;background:#000;overflow:hidden;
+    width:100vw;height:100vh;font-family:system-ui,sans-serif;color:#f2f2f2}
+  video{position:fixed;inset:0;width:100vw;height:100vh;display:block;
+    background:#000;object-fit:contain}
   #overlay{position:fixed;inset:0;display:none;flex-direction:column;
     background:#101014;padding:48px 64px;box-sizing:border-box}
   .kicker{font-size:22px;letter-spacing:3px;color:#b8b8c0;text-transform:lowercase}
@@ -113,8 +114,8 @@ function renderIdle(st) {
   v.pause();
   show('<div class="kicker">gmp</div>' +
     '<div class="big">nothing playing</div>' +
-    '<div class="sub">use the request computer to search youtube, ' +
-    'or type !play &lt;url&gt; in chat</div>' + queueHtml(st.queue));
+    '<div class="sub">look at the request computer, press e, type — ' +
+    'search happens here on the tv</div>' + queueHtml(st.queue));
 }
 function renderSearching(st) {
   var results = st.results || [];
@@ -127,7 +128,7 @@ function renderSearching(st) {
   } else if (!results.length) {
     body = '<div class="sub">' + (st.query
       ? "no results yet — keep typing, or press enter"
-      : "type on the request computer; results land here") + "</div>";
+      : "type — your words land here") + "</div>";
   } else {
     body = '<div class="results">' + results.slice(0, 6).map(function (r, i) {
       var meta = [r.channel, r.duration ? fmtDur(r.duration) : ""]
@@ -142,8 +143,11 @@ function renderSearching(st) {
   show('<div class="kicker">search youtube</div>' +
     '<div class="query">' + esc(st.query || "") +
     '<span class="cursor"></span></div>' + body +
-    '<div class="sub" style="margin-top:22px">↑ ↓ choose · enter queues it ' +
-    'on this tv</div>');
+    '<div class="sub" style="margin-top:22px">' +
+    (st.phase === "results"
+      ? "look at a result · e queues it · wheel scrolls · esc closes"
+      : "typing at the computer · enter submits · esc cancels") +
+    "</div>");
 }
 function renderLoading(st) {
   var stage = stages[st.stage] || "loading";
@@ -238,7 +242,8 @@ window.gmpPlayer = {
   showIdle: function () { renderIdle({}); },
   report: function () { emit("report", snapshot()); }
 };
-emit("ready", { userAgent: navigator.userAgent });
+emit("ready", { userAgent: navigator.userAgent,
+  features: ["showState", "searching", "loading"] });
 
 // local verification only: ?demo=idle|searching|loading|error renders a
 // sample state without lua. never set in gmod.
