@@ -1,37 +1,78 @@
-# gmod media player — slice 0 proof spike
+# gmod media player
 
-spec: `~/workspace/specs/gmod-media-player.md` (ratified 2026-12-26,
-slice 0 authorized; slice 1 not yet).
+a garry's mod addon that plays youtube on an in-world screen without
+embedding youtube's player. a small go backend downloads the video,
+remuxes it to webm (vp9/opus — the pair stock gmod's chromium can
+actually decode; h.264/aac cannot play on a stock install), caches it,
+and serves it over https with range requests and short-lived signed
+urls. the addon loads one bare `<video>` page in a `DHTML` panel; the
+gmod server owns the queue and the playback clock, so everyone watching
+stays in sync and late joiners land at the live offset.
 
-this directory is the spike, not the addon. it answers, on a real gmod
-install:
+queueing happens in the room: walk up to the request computer, type
+what you want to watch, pick a result. chat (`!play <url>`, `!skip`,
+`!pause`, `!resume`) and console commands are the fast path.
 
-1. does stock cef play webm vp9/opus (and vp8/vorbis) in a `DHTML` panel,
-   and does h.264/aac fail as predicted?
-2. does seeking work over https range requests, and how accurate is it?
-3. how far does `currentTime` drift from the server clock over minutes?
-4. what does a 720p screen texture cost in fps?
-5. (separate) will jellyfin emit a stock-cef-safe stream? needs a real
-   jellyfin server; not answered by this spike code.
+spec: `~/workspace/specs/gmod-media-player.md`. slice 1 (youtube
+rip-and-play) is built; jellyfin library shelves are slice 2.
 
 ## pieces
 
-- `addon/gmp_spike/` — throwaway addon: `gmp_screen` entity, concommands
-  `gmp_probe`, `gmp_play vp9|vp8|h264`, `gmp_pause`, `gmp_resume`,
-  `gmp_seek <seconds>`, `gmp_report`, `gmp_drift <seconds>`. every
-  measurement prints `[gmp-spike] …` to console.
-- `player/index.html` — the bare `<video>` player page with the lua bridge.
-- `media/test-{vp9,vp8}.webm`, `media/test-h264.mp4` — 180s 720p testsrc2
-  renditions (generated, not committed).
-- `server/serve.py` — static server with range support for local testing.
+- `backend/` — go service. `POST /resolve`, `POST /search`,
+  `GET /jobs/{id}`, `GET /media/{id}?sig&exp`, `GET /health`,
+  `POST /renditions/{id}/pin`, player page at `/player/`.
+  yt-dlp + ffmpeg subprocesses, argv only. cache is lru by bytes;
+  pinned (playing) renditions are never evicted.
+- `addon/gmp_spike/` — the addon lua (screen entity, request computer,
+  queue/clock). directory name is a dev-loop artifact; see below.
+- `addon/gmp_dev/` — dev-fetch bootstrap: pulls the addon lua from
+  github raw on load / `gmp_reload`. development only, never ship it.
+- `player/index.html` — the bare `<video>` page with the lua bridge.
+- `server/serve.py` — static range server from the slice 0 spike.
 
-## run it
+## run the backend
 
-1. serve this directory over https (or `python3 server/serve.py` locally
-   and point at `http://127.0.0.1:8931` for a first pass).
-2. copy `addon/gmp_spike/` into `garrysmod/addons/`.
-3. in gmod console: `gmp_spike_base <base-url>` (no trailing slash).
-4. spawn entities → gmp spike → gmp spike screen.
-5. `gmp_probe`, then `gmp_play vp9`, watch it, `gmp_seek 120`,
-   `gmp_report`, `gmp_drift 60`. repeat with `vp8` and `h264`.
-6. paste the `[gmp-spike]` console lines back; they are the result.
+needs go, yt-dlp, ffmpeg/ffprobe.
+
+```sh
+cd backend
+GMP_SECRET=<shared secret> \
+GMP_CACHE_DIR=./cache \
+GMP_PUBLIC_BASE=https://your-host.example \
+GMP_PLAYER_DIR=../player \
+go run .
+```
+
+config is env: `GMP_ADDR` (or `HOST`/`PORT`), `GMP_CACHE_MAX_BYTES`
+(20gb), `GMP_MAX_DURATION_SECONDS` (3h), `GMP_MAX_FILE_BYTES` (2gb),
+`GMP_MAX_JOBS` (2), `GMP_COOLDOWN_SECONDS` (10), `GMP_QUALITY` (720),
+`GMP_SIGN_TTL_SECONDS` (6h), `GMP_YTDLP`, `GMP_FFMPEG`,
+`GMP_IDLE_EXIT_SECONDS` (0 = never; socket-activated deployments set
+600). media and player page must be https on a real host — gmod's
+`DHTML` hangs forever loading `http://127.0.0.1` (measured, slice 0).
+
+tests: `cd backend && go test ./...`
+
+## use it in gmod
+
+1. install the addon (copy `addon/gmp_spike/` into `garrysmod/addons/`,
+   or use the dev bootstrap during development).
+2. server console: `gmp_backend <backend host>` and
+   `gmp_secret <shared secret>`.
+3. spawn entities → gmp → gmp screen, and a gmp request computer.
+4. use the computer, type a search or paste a youtube url, pick a
+   result. or chat `!play <url>`.
+
+convars: `gmp_admin_only` (queue/skip/seek permissions), client
+`gmp_volume`, `gmp_mute_unfocused`. console: `gmp_play_url`,
+`gmp_skip`, `gmp_pause`, `gmp_resume`, `gmp_seek <s>`, `gmp_clear`.
+
+## notes
+
+- stock cef is the target. patched cef (gmodpatchtool) works too; the
+  probe result is logged per client (`stock cef` / `patched cef`).
+- client `currentTime` lies after seek (measured); sync anchors on
+  server state events, never on reported position.
+- the backend is private infrastructure for one group's screens, not a
+  public download service. no logged-in youtube session: age-gated and
+  members-only videos fail with a typed error in the queue.

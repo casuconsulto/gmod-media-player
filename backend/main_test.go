@@ -87,8 +87,11 @@ func TestParseYouTubeURL(t *testing.T) {
 
 func TestAuthRequired(t *testing.T) {
 	_, h := testServer(t)
-	if w := req(h, "GET", "/health", "", false); w.Code != 401 {
-		t.Errorf("health without secret = %d, want 401", w.Code)
+	if w := req(h, "GET", "/health", "", false); w.Code != 200 {
+		t.Errorf("health unauthenticated = %d, want 200 (driver verify)", w.Code)
+	}
+	if w := req(h, "POST", "/resolve", `{}`, false); w.Code != 401 {
+		t.Errorf("resolve without secret = %d, want 401", w.Code)
 	}
 	if w := req(h, "GET", "/health", "", true); w.Code != 200 {
 		t.Errorf("health with secret = %d, want 200", w.Code)

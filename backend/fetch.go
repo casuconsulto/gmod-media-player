@@ -276,3 +276,11 @@ func (f *YtdlpFetcher) Search(query string, limit int) ([]SearchResult, error) {
 	}
 	return results, nil
 }
+
+func (f *YtdlpFetcher) Version() string {
+	out, err := f.run("--version")
+	if err != nil {
+		return "unavailable"
+	}
+	return strings.TrimSpace(string(out))
+}

@@ -1,17 +1,19 @@
 if GMP_DEV_FETCH then ENT = {} end
--- gmp_screen: spike screen entity. DHTML panel -> html material -> rt_screen.
+-- gmp_screen: slice 1 screen entity. DHTML panel -> html material.
+-- panel pooled per screen, bridge registered at begin-loading (stock
+-- cef + site isolation), state applied from server clock anchors.
 if not GMP_DEV_FETCH then AddCSLuaFile() end
 
 ENT.Type = "anim"
 ENT.Base = "base_anim"
-ENT.PrintName = "gmp spike screen"
-ENT.Category = "gmp spike"
+ENT.PrintName = "gmp screen"
+ENT.Category = "gmp"
 ENT.Spawnable = true
 ENT.AdminOnly = false
 
 function ENT:Initialize()
+	self:SetModel("models/props_phx/rt_screen.mdl")
 	if SERVER then
-		self:SetModel("models/props_phx/rt_screen.mdl")
 		self:PhysicsInit(SOLID_VPHYSICS)
 		self:SetMoveType(MOVETYPE_VPHYSICS)
 		self:SetSolid(SOLID_VPHYSICS)
@@ -23,105 +25,119 @@ function ENT:Initialize()
 end
 
 if CLIENT then
+	local function jsString(s)
+		return string.format("%q", tostring(s or ""))
+	end
+
 	function ENT:OpenPlayer()
 		if IsValid(self.Panel) then self.Panel:Remove() end
 		self.Mat = nil
+		self.AppliedKey = nil
 		local panel = vgui.Create("DHTML", GetHUDPanel())
-		-- spike: panel stays visible in the corner. a hidden/alpha-0 panel
-		-- may never paint or run; visibility eliminates that variable and
-		-- lets the tester see the video even if the screen texture fails.
-		panel:SetSize(640, 360)
-		panel:SetPos(ScrW() - 660, 20)
+		panel:SetSize(1280, 720)
+		-- offscreen but painted: slice 0 showed hidden/alpha-0 panels
+		-- may never load; texture is drawn on the screen entity
+		panel:SetPos(ScrW() + 10, 0)
 		panel:SetAlpha(255)
 		panel:SetMouseInputEnabled(false)
 		panel:SetKeyboardInputEnabled(false)
 		panel:SetVisible(true)
-		panel:MoveToFront()
 		self.Panel = panel
-		-- poll loading state: distinguishes never-started from stuck-loading
-		for i = 1, 10 do
-			timer.Simple(i * 2, function()
-				if IsValid(panel) then
-					local px, py = panel:GetPos()
-					local pw, ph = panel:GetSize()
-					GMP.Log("poll t=%ds loading=%s visible=%s pos=%d,%d size=%dx%d",
-						i * 2, tostring(panel:IsLoading()),
-						tostring(panel:IsVisible()), px, py, pw, ph)
-				end
-			end)
-		end
-
-		local base = GMP.Base()
-		GMP.Log("creating panel base=%q", base)
-		-- bridge registration at begin-loading: earliest point that works
-		-- on stock cef and under gmodpatchtool site isolation
-		panel.OnBeginLoadingDocument = function(_, url)
-			GMP.Log("begin loading %s", tostring(url))
+		local ent = self
+		panel.OnBeginLoadingDocument = function()
 			panel:AddFunction("gmp", "onEvent", function(kind, json)
-				GMP.OnPlayerEvent(kind, json)
+				ent:OnPlayerEvent(kind, json)
 			end)
-		end
-		panel.OnFinishLoadingDocument = function(_, url)
-			GMP.Log("finish loading %s", tostring(url))
 		end
 		panel.OnDocumentReady = function()
-			GMP.Log("player page ready")
+			ent.Ready = true
 			panel:RunJavascript("gmpPlayer.probe()")
-			self:ApplyState()
+			ent:ApplyState(true)
 		end
-		panel.ConsoleMessage = function(_, msg)
-			GMP.Log("console %s", tostring(msg))
-		end
-
-		local playerURL = GMP.PlayerURL:GetString()
-		if playerURL ~= "" then
-			GMP.Log("opening player url=%s", playerURL)
-			panel:OpenURL(playerURL)
-		elseif base ~= "" then
-			GMP.Log("opening player url=%s/player/index.html", base)
+		local base = GMP.Base()
+		if base ~= "" then
 			panel:OpenURL(base .. "/player/index.html")
 		else
-			GMP.Log("gmp_spike_base unset; set gmp_spike_base 127.0.0.1:8931 then respawn the screen")
-			panel:SetHTML("<body style='background:#111;color:#0f0;font-family:monospace'>"
-				.. "set gmp_spike_base 127.0.0.1:8931, then respawn</body>")
+			GMP.Log("gmp_backend unset; set it then respawn the screen")
 		end
 	end
 
-	function ENT:RunJS(js)
-		if IsValid(self.Panel) then self.Panel:RunJavascript(js) end
+	function ENT:OnPlayerEvent(kind, json)
+		local data = util.JSONToTable(json or "") or {}
+		if kind == "probe" then
+			local ct = data.canPlayType or {}
+			self.CodecLine = (ct["h264+aac"] ~= "" and ct["h264+aac"] ~= nil)
+				and "patched cef" or "stock cef"
+			GMP.Log("probe: %s vp9=%s h264=%s", self.CodecLine,
+				tostring(ct["vp9+opus"]), tostring(ct["h264+aac"]))
+		elseif kind == "ended" then
+			-- server clock also advances; nothing to do client-side
+		elseif kind == "error" then
+			GMP.Log("player error: %s", util.TableToJSON(data))
+		elseif kind == "stalled" or kind == "waiting" then
+			-- stall recovery anchors on server clock, not currentTime
+			timer.Simple(3, function()
+				if IsValid(self) then self:ApplyState(true) end
+			end)
+		end
 	end
 
-	function ENT:ApplyState()
-		if not IsValid(self.Panel) then return end
-		local st = GMP.State
-		if st.url == "" then return end
-		local expected = GMP.ExpectedPosition()
-		if st.paused then
-			self:RunJS(string.format(
-				"gmpPlayer.play(%q, %.3f); setTimeout(function(){gmpPlayer.pause()}, 300)",
-				st.url, expected))
+	-- apply server state to the player. force re-seeks even if the item
+	-- is unchanged (stall recovery / late join).
+	function ENT:ApplyState(force)
+		if not IsValid(self.Panel) or not self.Ready then return end
+		local now = GMP.Now
+		local item = now.item
+		local key = table.concat({
+			now.state, item and item.rendition_id or "",
+			tostring(now.started_at), tostring(now.offset_at_start),
+		}, "|")
+		if not force and key == self.AppliedKey then return end
+		self.AppliedKey = key
+		local panel = self.Panel
+		if not item then
+			panel:RunJavascript("gmpPlayer.showIdle()")
+		elseif now.state == "buffering" or not item.media_url then
+			panel:RunJavascript(string.format(
+				"gmpPlayer.showBuffering(%s,%s,%s)",
+				jsString(item.title), jsString(item.thumbnail),
+				jsString(item.job_state or "resolving")))
 		else
-			self:RunJS(string.format("gmpPlayer.play(%q, %.3f)", st.url, expected))
+			local offset = GMP.ExpectedPosition()
+			panel:RunJavascript(string.format("gmpPlayer.play(%s,%.3f,%s)",
+				jsString(item.media_url), offset,
+				now.state == "paused" and "true" or "false"))
 		end
+	end
+
+	-- distance attenuation + per-player volume, applied 2x/sec
+	function ENT:Think()
+		if IsValid(self.Panel) and self.Ready then
+			local ply = LocalPlayer()
+			local vol = GMP.Volume:GetFloat()
+			if IsValid(ply) then
+				local dist = ply:GetPos():Distance(self:GetPos())
+				vol = vol * math.Clamp(1 - (dist - 200) / 1200, 0, 1)
+			end
+			if GMP.MuteUnfocused:GetBool() and not system.HasFocus() then
+				vol = 0
+			end
+			self.Panel:RunJavascript(string.format(
+				"gmpPlayer.setVolume(%.3f)", vol))
+		end
+		self:NextThink(CurTime() + 0.5)
+		return true
 	end
 
 	function ENT:Draw()
 		if IsValid(self.Panel) then self.Panel:UpdateHTMLTexture() end
 		if not self.Mat and IsValid(self.Panel) then
-			local htmlMat = self.Panel:GetHTMLMaterial()
-			if htmlMat then
-				local uid = string.Replace(htmlMat:GetName(), "__vgui_texture_", "")
-				self.Mat = CreateMaterial("gmp_spike_screen_" .. uid, "UnlitGeneric", {
-					["$basetexture"] = htmlMat:GetName(),
-					["$basetexturetransform"] = "center .5 .5 scale 1 1 rotate 0 translate 0 0",
-					["$model"] = "1",
-				})
-			end
+			self.Mat = self.Panel:GetHTMLMaterial()
 		end
 		if self.Mat then
-			render.ModelMaterialOverride(self.Mat)
+			render.MaterialOverride(self.Mat)
 			self:DrawModel()
-			render.ModelMaterialOverride(nil)
+			render.MaterialOverride(nil)
 		else
 			self:DrawModel()
 		end

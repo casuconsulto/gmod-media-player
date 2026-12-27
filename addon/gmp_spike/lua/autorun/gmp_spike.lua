@@ -1,241 +1,343 @@
--- gmp spike: slice 0 proof instrumentation. not the addon.
--- measures: canPlayType probe, rendition playback, seek accuracy,
--- currentTime reporting vs server clock drift, fps with screen up.
--- every measurement prints one structured line: [gmp-spike] key=value ...
+-- gmp: slice 1 youtube rip-and-play.
+-- server owns queue + clock; backend (go) resolves/fetches/caches webm
+-- renditions, serves signed https urls; clients play bare <video> in a
+-- DHTML panel. drift anchors on state events + server time, never on
+-- currentTime samples (slice 0: currentTime lies after seek).
+-- path keeps spike name so dev-fetch bootstrap keeps working.
 
 GMP = GMP or {}
-GMP.BaseURL = CreateConVar("gmp_spike_base", "", FCVAR_ARCHIVE,
-	"base url serving player/index.html and media/ (https, no trailing slash)")
-GMP.PlayerURL = CreateConVar("gmp_spike_player", "", FCVAR_ARCHIVE,
-	"full player page url; overrides <base>/player/index.html")
+GMP.Backend = CreateConVar("gmp_backend", "", FCVAR_ARCHIVE,
+	"backend base host or url, e.g. gmp.preview.casuconsulto.click")
+GMP.Secret = CreateConVar("gmp_secret", "", FCVAR_ARCHIVE + FCVAR_PROTECTED,
+	"shared secret for the backend (server only)")
+GMP.AdminOnly = CreateConVar("gmp_admin_only", "0", FCVAR_ARCHIVE,
+	"1 = only admins may queue/skip/seek/clear")
+if CLIENT then
+	GMP.Volume = CreateClientConVar("gmp_volume", "1", true, false, "volume 0..1")
+	GMP.MuteUnfocused = CreateClientConVar("gmp_mute_unfocused", "0", true, false,
+		"mute when window loses focus")
+end
 
--- the source console treats // as a comment, so a pasted http://host:port
--- arrives truncated to "http:". accept bare host:port and add the scheme.
 function GMP.NormalizeBase(raw)
 	raw = string.Trim(raw or "")
 	raw = string.gsub(raw, "/+$", "")
 	if raw == "" then return "" end
 	if string.find(raw, "://", 1, true) then return raw end
-	-- bare host: localhost/ip gets http (local test server), a real
-	-- hostname gets https (cef hangs on localhost http, loads https fine)
-	if string.match(raw, "^127%.") or string.match(raw, "^localhost")
-		or string.match(raw, "^%d+%.%d+%.%d+%.%d+") then
+	if string.match(raw, "^127%.") or string.match(raw, "^localhost") then
 		return "http://" .. raw
 	end
 	return "https://" .. raw
 end
-function GMP.Base()
-	return GMP.NormalizeBase(GMP.BaseURL:GetString())
-end
+function GMP.Base() return GMP.NormalizeBase(GMP.Backend:GetString()) end
+function GMP.Log(fmt, ...) MsgN(string.format("[gmp] " .. fmt, ...)) end
 
--- telemetry: every log line also posts to <base>/log, appended server-side
--- to spike.log, readable by tacitus via local-agent file reads. no more
--- console paste relay. failures are silent by design.
-local function log(fmt, ...)
-	local line = string.format("[gmp-spike] " .. fmt, ...)
-	print(line)
-	local base = GMP.Base()
-	if base ~= "" and http and http.Post then
-		http.Post(base .. "/log", { line = line, realm = SERVER and "server" or "client" },
-			function() end, function() end)
-	end
+GMP.Queue = GMP.Queue or {}
+GMP.Now = GMP.Now or { state = "idle", item = nil, started_at = 0, offset_at_start = 0 }
+function GMP.ExpectedPosition()
+	local n = GMP.Now
+	if not n.item then return 0 end
+	if n.state ~= "playing" then return n.offset_at_start end
+	return n.offset_at_start + (CurTime() - n.started_at)
 end
-GMP.Log = log
 
 if SERVER then
-	util.AddNetworkString("gmp_spike_state")
-	util.AddNetworkString("gmp_spike_cmd")
+	util.AddNetworkString("gmp_state")
+	util.AddNetworkString("gmp_cmd")
+	util.AddNetworkString("gmp_search")
+	util.AddNetworkString("gmp_search_results")
+	util.AddNetworkString("gmp_notice")
 
-	-- server owns the clock: {url, startedAt (CurTime), offset, paused}
-	GMP.State = { url = "", startedAt = 0, offset = 0, paused = true }
+	local function notice(ply, msg)
+		if IsValid(ply) then
+			net.Start("gmp_notice") net.WriteString(msg) net.Send(ply)
+		else GMP.Log("%s", msg) end
+	end
 
 	local function broadcast()
-		net.Start("gmp_spike_state")
-			net.WriteString(GMP.State.url)
-			net.WriteDouble(GMP.State.startedAt)
-			net.WriteDouble(GMP.State.offset)
-			net.WriteBool(GMP.State.paused)
+		net.Start("gmp_state")
+		net.WriteString(util.TableToJSON({
+			now = { state = GMP.Now.state, item = GMP.Now.item,
+				started_at = GMP.Now.started_at,
+				offset_at_start = GMP.Now.offset_at_start,
+				server_time = CurTime() },
+			queue = GMP.Queue,
+		}))
 		net.Broadcast()
 	end
 	GMP.Broadcast = broadcast
 
-	-- expected position right now, the sync truth clients compare against
-	function GMP.ExpectedPosition()
-		if GMP.State.paused then return GMP.State.offset end
-		return GMP.State.offset + (CurTime() - GMP.State.startedAt)
-	end
-
-	net.Receive("gmp_spike_cmd", function(_, ply)
-		-- spike only: singleplayer / trusted server. slice 1 gets real perms.
-		local cmd = net.ReadString()
-		local arg = net.ReadString()
-		local now = CurTime()
-		if cmd == "play" then
-			GMP.State = { url = arg, startedAt = now, offset = 0, paused = false }
-		elseif cmd == "pause" then
-			GMP.State.offset = GMP.ExpectedPosition()
-			GMP.State.paused = true
-		elseif cmd == "resume" then
-			GMP.State.startedAt = now
-			GMP.State.paused = false
-		elseif cmd == "seek" then
-			GMP.State.offset = tonumber(arg) or 0
-			GMP.State.startedAt = now
-		else
+	local function backendCall(method, path, body, onOk, onFail)
+		local base = GMP.Base()
+		if base == "" then
+			if onFail then onFail("gmp_backend is not set") end
 			return
 		end
-		log("server cmd=%s arg=%s expected=%.3f paused=%s",
-			cmd, arg, GMP.ExpectedPosition(), tostring(GMP.State.paused))
+		HTTP({
+			url = base .. path, method = method,
+			headers = { Authorization = "Bearer " .. GMP.Secret:GetString() },
+			type = "application/json",
+			body = body and util.TableToJSON(body) or "",
+			success = function(code, resp)
+				local data = util.JSONToTable(resp or "")
+				if code >= 200 and code < 300 and data then
+					if onOk then onOk(data) end
+				elseif onFail then
+					onFail((data and (data.message or data.error)) or ("backend http " .. code))
+				end
+			end,
+			failed = function(err)
+				if onFail then onFail("backend unreachable: " .. tostring(err)) end
+			end,
+		})
+	end
+
+	local function pin(id, playing)
+		if id then backendCall("POST", "/renditions/" .. id .. "/pin",
+			{ playing = playing }, nil, nil) end
+	end
+
+	local function startItem(item)
+		GMP.Now = { state = item.media_url and "playing" or "buffering",
+			item = item, started_at = CurTime(), offset_at_start = 0 }
+		pin(item.rendition_id, true)
 		broadcast()
+	end
+
+	local function advance()
+		if GMP.Now.item then pin(GMP.Now.item.rendition_id, false) end
+		local nxt = table.remove(GMP.Queue, 1)
+		if nxt then startItem(nxt)
+		else
+			GMP.Now = { state = "idle", item = nil, started_at = 0, offset_at_start = 0 }
+			broadcast()
+		end
+	end
+	GMP.Advance = advance
+
+	local function pollJob(item)
+		backendCall("GET", "/jobs/" .. item.job_id, nil, function(job)
+			if job.state == "ready" and job.rendition then
+				item.state = "ready"
+				item.title = job.rendition.title
+				item.duration = job.rendition.duration
+				item.thumbnail = job.rendition.thumbnail
+				item.rendition_id = job.rendition.rendition_id
+				item.media_url = job.media_url
+				if GMP.Now.item == item and GMP.Now.state == "buffering" then
+					startItem(item)
+				else broadcast() end
+			elseif job.state == "failed" then
+				item.state = "failed"
+				item.error = job.error and (job.error.message or job.error.error) or "failed"
+				if GMP.Now.item == item then advance() else broadcast() end
+			else
+				item.progress = job.progress or 0
+				item.job_state = job.state
+				if GMP.Now.item == item then broadcast() end
+				timer.Simple(2, function()
+					if item.state == "resolving" then pollJob(item) end
+				end)
+			end
+		end, function(err)
+			item.state = "failed" item.error = err
+			if GMP.Now.item == item then advance() else broadcast() end
+		end)
+	end
+
+	function GMP.QueueURL(url, ply)
+		local item = { title = url, state = "resolving", progress = 0,
+			requester = IsValid(ply) and ply:Nick() or "console" }
+		backendCall("POST", "/resolve",
+			{ source = "youtube", url = url, requester = item.requester },
+			function(job)
+				item.job_id = job.job_id
+				if job.rendition then
+					item.title = job.rendition.title
+					item.duration = job.rendition.duration
+					item.thumbnail = job.rendition.thumbnail
+				end
+				table.insert(GMP.Queue, item)
+				notice(ply, "queued: " .. item.title)
+				if not GMP.Now.item then advance() else broadcast() end
+				if job.state == "ready" and job.rendition then
+					item.state = "ready"
+					item.rendition_id = job.rendition.rendition_id
+					item.media_url = job.media_url
+					if GMP.Now.item == item then startItem(item) else broadcast() end
+				else pollJob(item) end
+			end,
+			function(err) notice(ply, "could not queue: " .. err) end)
+	end
+
+	local function canControl(ply)
+		if not IsValid(ply) then return true end
+		return not (GMP.AdminOnly:GetBool() and not ply:IsAdmin())
+	end
+	GMP.CanControl = canControl
+
+	local lastCmd = {}
+	net.Receive("gmp_cmd", function(_, ply)
+		if not canControl(ply) then notice(ply, "admins only on this server") return end
+		if lastCmd[ply] and CurTime() - lastCmd[ply] < 0.5 then return end
+		lastCmd[ply] = CurTime()
+		local action, arg = net.ReadString(), net.ReadString()
+		if action == "queue" then GMP.QueueURL(arg, ply)
+		elseif action == "skip" then advance()
+		elseif action == "clear" then GMP.Queue = {} broadcast()
+		elseif action == "pause" and GMP.Now.state == "playing" then
+			GMP.Now.offset_at_start = GMP.ExpectedPosition()
+			GMP.Now.state = "paused" broadcast()
+		elseif action == "resume" and GMP.Now.state == "paused" then
+			GMP.Now.started_at = CurTime() GMP.Now.state = "playing" broadcast()
+		elseif action == "seek" and GMP.Now.item then
+			GMP.Now.offset_at_start = math.max(0, tonumber(arg) or 0)
+			GMP.Now.started_at = CurTime() broadcast()
+		elseif action == "state" then broadcast() end
 	end)
 
-	hook.Add("PlayerInitialSpawn", "gmp_spike_sync", function(ply)
-		timer.Simple(2, function()
-			if IsValid(ply) then broadcast() end
-		end)
+	net.Receive("gmp_search", function(_, ply)
+		local query = net.ReadString()
+		if #query < 2 or #query > 200 then return end
+		backendCall("POST", "/search", { query = query, limit = 10 },
+			function(data)
+				net.Start("gmp_search_results")
+				net.WriteString(util.TableToJSON(data.results or {}))
+				net.Send(ply)
+			end,
+			function(err) notice(ply, "search failed: " .. err) end)
+	end)
+
+	timer.Create("gmp_track_end", 1, 0, function()
+		local n = GMP.Now
+		if n.state == "playing" and n.item and (n.item.duration or 0) > 0
+			and GMP.ExpectedPosition() >= n.item.duration + 1 then
+			advance()
+		end
+	end)
+
+	hook.Add("PlayerSay", "gmp_chat", function(ply, text)
+		local cmd, arg = string.match(text, "^!(%w+)%s*(.*)$")
+		if not cmd or not canControl(ply) then return end
+		cmd = string.lower(cmd)
+		if cmd == "play" and arg ~= "" then GMP.QueueURL(arg, ply) return ""
+		elseif cmd == "skip" then advance() return ""
+		elseif cmd == "pause" and GMP.Now.state == "playing" then
+			GMP.Now.offset_at_start = GMP.ExpectedPosition()
+			GMP.Now.state = "paused" broadcast() return ""
+		elseif cmd == "resume" and GMP.Now.state == "paused" then
+			GMP.Now.started_at = CurTime() GMP.Now.state = "playing"
+			broadcast() return ""
+		end
+	end)
+
+	concommand.Add("gmp_queue_url", function(ply, _, args)
+		if args[1] then GMP.QueueURL(args[1], ply) end
 	end)
 end
 
 if CLIENT then
-	GMP.State = { url = "", startedAt = 0, offset = 0, paused = true }
-	GMP.LastReport = nil
-	GMP.DriftSamples = {}
-
-	function GMP.ExpectedPosition()
-		if GMP.State.paused then return GMP.State.offset end
-		return GMP.State.offset + (CurTime() - GMP.State.startedAt)
-	end
-
-	local function sendCmd(cmd, arg)
-		net.Start("gmp_spike_cmd")
-			net.WriteString(cmd)
-			net.WriteString(arg or "")
+	net.Receive("gmp_notice", function()
+		chat.AddText(Color(120, 220, 160), "[gmp] ", color_white, net.ReadString())
+	end)
+	local function sendCmd(action, arg)
+		net.Start("gmp_cmd")
+		net.WriteString(action) net.WriteString(arg or "")
 		net.SendToServer()
 	end
-
-	net.Receive("gmp_spike_state", function()
-		GMP.State.url = net.ReadString()
-		GMP.State.startedAt = net.ReadDouble()
-		GMP.State.offset = net.ReadDouble()
-		GMP.State.paused = net.ReadBool()
-		log("state url=%s offset=%.3f paused=%s expected=%.3f",
-			GMP.State.url, GMP.State.offset, tostring(GMP.State.paused),
-			GMP.ExpectedPosition())
-		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
-			ent:ApplyState()
-		end
+	GMP.SendCmd = sendCmd
+	concommand.Add("gmp_play_url", function(_, _, args)
+		if args[1] then sendCmd("queue", args[1]) end
 	end)
-
-	-- called by the player page through the DHTML bridge
-	function GMP.OnPlayerEvent(kind, json)
-		local data = util.JSONToTable(json or "{}") or {}
-		if kind == "probe" then
-			log("probe ua=%s", tostring(data.userAgent))
-			for k, v in SortedPairs(data.canPlayType or {}) do
-				log("probe canPlayType[%s]=%q", k, tostring(v))
-			end
-		elseif kind == "report" then
-			GMP.LastReport = data
-			local expected = GMP.ExpectedPosition()
-			local drift = (data.currentTime or 0) - expected
-			table.insert(GMP.DriftSamples, drift)
-			log("report t=%.3f expected=%.3f drift=%+.3f paused=%s ready=%s buffered=%.1f %sx%s err=%s",
-				data.currentTime or -1, expected, drift, tostring(data.paused),
-				tostring(data.readyState), data.bufferedEnd or -1,
-				tostring(data.videoWidth), tostring(data.videoHeight),
-				data.error and tostring(data.error.code) or "none")
-		else
-			log("event %s t=%s paused=%s err=%s", kind,
-				tostring(data.currentTime), tostring(data.paused),
-				data.error and tostring(data.error.code) or "none")
-		end
-	end
-
-	local function eachScreen(fn)
-		local screens = ents.FindByClass("gmp_screen")
-		if #screens == 0 then
-			log("no gmp_screen spawned; spawn one from entities > gmp spike")
-			return
-		end
-		for _, ent in ipairs(screens) do fn(ent) end
-	end
-
-	concommand.Add("gmp_probe", function()
-		eachScreen(function(ent) ent:RunJS("gmpPlayer.probe()") end)
-	end)
-
-	-- gmp_play vp9 | vp8 | h264   (files under <base>/media/test-<name>.*)
-	-- gmp_play <full-url>          (any direct media url)
-	concommand.Add("gmp_play", function(_, _, args)
-		local name = args[1] or "vp9"
-		if string.find(name, "://", 1, true) then
-			sendCmd("play", name)
-			return
-		end
-		local ext = (name == "h264") and "mp4" or "webm"
-		local base = GMP.Base()
-		if base == "" then
-			log("set gmp_spike_base first, e.g. gmp_spike_base 127.0.0.1:8931 (no scheme, console eats //)")
-			return
-		end
-		sendCmd("play", string.format("%s/media/test-%s.%s", base, name, ext))
-	end)
-
-	concommand.Add("gmp_status", function()
-		log("status base_raw=%q base=%q player=%q screens=%d state_url=%q expected=%.3f paused=%s",
-			GMP.BaseURL:GetString(), GMP.Base(), GMP.PlayerURL:GetString(),
-			#ents.FindByClass("gmp_screen"), GMP.State.url,
-			GMP.ExpectedPosition(), tostring(GMP.State.paused))
-		eachScreen(function(ent)
-			log("status screen panel=%s mat=%s", tostring(IsValid(ent.Panel)),
-				tostring(ent.Mat ~= nil))
-		end)
-	end)
-
-	concommand.Add("gmp_reopen", function()
-		eachScreen(function(ent) ent:OpenPlayer() end)
-	end)
-
+	concommand.Add("gmp_skip", function() sendCmd("skip") end)
 	concommand.Add("gmp_pause", function() sendCmd("pause") end)
 	concommand.Add("gmp_resume", function() sendCmd("resume") end)
+	concommand.Add("gmp_clear", function() sendCmd("clear") end)
 	concommand.Add("gmp_seek", function(_, _, args) sendCmd("seek", args[1] or "0") end)
-	concommand.Add("gmp_report", function()
-		eachScreen(function(ent) ent:RunJS("gmpPlayer.report()") end)
-	end)
 
-	-- sample drift + fps once a second for N seconds (default 60)
-	concommand.Add("gmp_drift", function(_, _, args)
-		local secs = tonumber(args[1]) or 60
-		GMP.DriftSamples = {}
-		local frames, lastFpsT = 0, RealTime()
-		local fpsSamples = {}
-		hook.Add("Think", "gmp_spike_fps", function() frames = frames + 1 end)
-		log("drift sampling started seconds=%d", secs)
-		for i = 1, secs do
-			timer.Simple(i, function()
-				local now = RealTime()
-				table.insert(fpsSamples, frames / math.max(now - lastFpsT, 0.001))
-				frames, lastFpsT = 0, now
-				eachScreen(function(ent) ent:RunJS("gmpPlayer.report()") end)
-				if i == secs then
-					hook.Remove("Think", "gmp_spike_fps")
-					local n = #GMP.DriftSamples
-					if n > 0 then
-						local sum, mn, mx = 0, math.huge, -math.huge
-						for _, d in ipairs(GMP.DriftSamples) do
-							sum = sum + d
-							mn = math.min(mn, d)
-							mx = math.max(mx, d)
-						end
-						local fsum = 0
-						for _, f in ipairs(fpsSamples) do fsum = fsum + f end
-						log("drift summary n=%d mean=%+.3f min=%+.3f max=%+.3f fps_mean=%.1f",
-							n, sum / n, mn, mx, fsum / math.max(#fpsSamples, 1))
-					else
-						log("drift summary n=0 (no reports arrived)")
-					end
-				end
-			end)
+	net.Receive("gmp_state", function()
+		local data = util.JSONToTable(net.ReadString())
+		if not data then return end
+		GMP.Queue = data.queue or {}
+		local skew = CurTime() - (data.now.server_time or CurTime())
+		GMP.Now = { state = data.now.state, item = data.now.item,
+			started_at = (data.now.started_at or 0) + skew,
+			offset_at_start = data.now.offset_at_start or 0 }
+		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
+			if ent.ApplyState then ent:ApplyState() end
 		end
 	end)
+
+	-- request computer ui, first form: panel opens from the computer
+	-- entity; type a search (or paste url), pick a result, it queues.
+	-- literal world-keyboard typing is a later pass.
+	local frameRef
+	function GMP.OpenComputer()
+		if IsValid(frameRef) then frameRef:Remove() end
+		local frame = vgui.Create("DFrame")
+		frameRef = frame
+		frame:SetTitle("request computer")
+		frame:SetSize(560, 520) frame:Center() frame:MakePopup()
+		local entry = vgui.Create("DTextEntry", frame)
+		entry:Dock(TOP)
+		entry:SetPlaceholderText("type what you want to watch, or paste a youtube url")
+		entry:RequestFocus()
+		local list = vgui.Create("DListView", frame)
+		list:Dock(FILL)
+		list:AddColumn("title")
+		list:AddColumn("length"):SetFixedWidth(70)
+		list:AddColumn("channel"):SetFixedWidth(130)
+		local results = {}
+		local function submit()
+			local text = string.Trim(entry:GetValue())
+			if text == "" then return end
+			if string.find(text, "youtube%.") or string.find(text, "youtu%.be") then
+				sendCmd("queue", text) frame:Close() return
+			end
+			net.Start("gmp_search") net.WriteString(text) net.SendToServer()
+		end
+		entry.OnEnter = submit
+		local btn = vgui.Create("DButton", frame)
+		btn:Dock(BOTTOM) btn:SetText("search") btn.DoClick = submit
+		list.OnRowSelected = function(_, _, row)
+			local r = results[row:GetID()]
+			if r then
+				sendCmd("queue", "https://www.youtube.com/watch?v=" .. r.video_id)
+				frame:Close()
+			end
+		end
+		net.Receive("gmp_search_results", function()
+			results = util.JSONToTable(net.ReadString()) or {}
+			list:Clear()
+			for _, r in ipairs(results) do
+				list:AddLine(r.title,
+					string.format("%d:%02d", math.floor((r.duration or 0) / 60),
+						math.floor((r.duration or 0) % 60)),
+					r.channel or "")
+			end
+		end)
+	end
 end
+
+-- request computer entity: walk up, use, type.
+local COMPUTER = { Type = "anim", Base = "base_anim",
+	PrintName = "gmp request computer", Category = "gmp",
+	Spawnable = true, AdminOnly = false }
+function COMPUTER:Initialize()
+	self:SetModel("models/props_lab/workspace001.mdl")
+	if SERVER then
+		self:PhysicsInit(SOLID_VPHYSICS)
+		self:SetMoveType(MOVETYPE_VPHYSICS)
+		self:SetSolid(SOLID_VPHYSICS)
+		local phys = self:GetPhysicsObject()
+		if IsValid(phys) then phys:Wake() end
+		self:SetUseType(SIMPLE_USE)
+	end
+end
+if SERVER then
+	function COMPUTER:AcceptInput(name, activator)
+		if name == "Use" and IsValid(activator) and activator:IsPlayer() then
+			activator:SendLua("GMP.OpenComputer()")
+		end
+	end
+end
+scripted_ents.Register(COMPUTER, "gmp_computer")

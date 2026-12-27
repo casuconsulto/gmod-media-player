@@ -36,12 +36,15 @@ type Config struct {
 	YtdlpPath     string
 	FfmpegPath    string
 	PublicBase    string // external base url for signed media urls, no trailing slash
+	PlayerDir     string // static player page dir, served at /player/
+	TokenFile     string // deploy token file, served unauthenticated at /.deploy-token
+	IdleExit      time.Duration
 }
 
 func configFromEnv() Config {
 	c := Config{
-		Addr:          envOr("GMP_ADDR", "127.0.0.1:8932"),
-		Secret:        os.Getenv("GMP_SECRET"),
+		Addr:          envOr("GMP_ADDR", envOr("HOST", "127.0.0.1")+":"+envOr("PORT", "8932")),
+		Secret:        envOr("GMP_SECRET", os.Getenv("GMP_SHARED_SECRET")),
 		CacheDir:      envOr("GMP_CACHE_DIR", "./cache"),
 		CacheMaxBytes: envInt64("GMP_CACHE_MAX_BYTES", 20<<30),
 		MaxDuration:   time.Duration(envInt64("GMP_MAX_DURATION_SECONDS", 3*3600)) * time.Second,
@@ -53,6 +56,9 @@ func configFromEnv() Config {
 		YtdlpPath:     envOr("GMP_YTDLP", "yt-dlp"),
 		FfmpegPath:    envOr("GMP_FFMPEG", "ffmpeg"),
 		PublicBase:    strings.TrimSuffix(os.Getenv("GMP_PUBLIC_BASE"), "/"),
+		PlayerDir:     envOr("GMP_PLAYER_DIR", "./player"),
+		TokenFile:     os.Getenv("GMP_TOKEN_FILE"),
+		IdleExit:      time.Duration(envInt64("GMP_IDLE_EXIT_SECONDS", 0)) * time.Second,
 	}
 	return c
 }
@@ -266,7 +272,12 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", s.auth(s.handleHealth))
+	mux.HandleFunc("GET /health", s.handleHealth) // unauthenticated minimal: driver verify
+	mux.HandleFunc("GET /.deploy-token", s.handleDeployToken)
+	if _, err := os.Stat(s.cfg.PlayerDir); err == nil {
+		mux.Handle("GET /player/", http.StripPrefix("/player/",
+			http.FileServer(http.Dir(s.cfg.PlayerDir))))
+	}
 	mux.HandleFunc("POST /resolve", s.auth(s.handleResolve))
 	mux.HandleFunc("POST /search", s.auth(s.handleSearch))
 	mux.HandleFunc("GET /jobs/{id}", s.auth(s.handleJob))
@@ -290,7 +301,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version": "0.1.0", "cache_bytes": bytes,
+		"service": "gmp", "version": "0.1.0",
+		"yt_dlp": s.fetcherVersion(), "cache_bytes": bytes,
 		"cache_items": len(s.cache), "queue_depth": depth,
 		"quality": s.cfg.Quality,
 	})
@@ -570,12 +582,55 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, filepath.Base(rd.path), st.ModTime(), f)
 }
 
+func (s *Server) fetcherVersion() string {
+	if vf, ok := s.fetcher.(interface{ Version() string }); ok {
+		return vf.Version()
+	}
+	return "unknown"
+}
+
+func (s *Server) handleDeployToken(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.TokenFile == "" {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := os.ReadFile(s.cfg.TokenFile)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = w.Write(data)
+}
+
+func (s *Server) activeJobs() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, j := range s.jobs {
+		if j.State != "ready" && j.State != "failed" {
+			n++
+		}
+	}
+	return n
+}
+
 func main() {
 	cfg := configFromEnv()
 	s, err := NewServer(cfg, &YtdlpFetcher{Ytdlp: cfg.YtdlpPath, Ffmpeg: cfg.FfmpegPath})
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("gmp backend listening on %s cache=%s quality=%dp", cfg.Addr, cfg.CacheDir, cfg.Quality)
-	log.Fatal(http.ListenAndServe(cfg.Addr, s.routes()))
+	ln, err := listen(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("gmp backend listening on %s cache=%s quality=%dp", ln.Addr(), cfg.CacheDir, cfg.Quality)
+	srv := &http.Server{Handler: s.routes()}
+	if cfg.IdleExit > 0 {
+		go idleWatch(s, srv, cfg.IdleExit)
+	}
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
 }

@@ -2,3 +2,4 @@ media/test-*
 .grant/
 jellyfin-test-media/
 backend/cache/
+backend/gmpd

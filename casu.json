@@ -1,0 +1,13 @@
+{
+  "module": "gmp",
+  "description": "gmod media player backend: youtube rip-and-play renditions for in-world screens",
+  "embed": {
+    "web": false,
+    "exempt": "api surface; player page is loaded by the gmod addon, not shared as a link"
+  },
+  "lazy": {
+    "mode": "socket-activated",
+    "idle_eviction": "10m",
+    "evidence": "film-night bursts, idle otherwise; active jobs hold it resident"
+  }
+}
