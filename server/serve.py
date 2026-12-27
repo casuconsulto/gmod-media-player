@@ -21,6 +21,23 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("[gmp-serve] %s %s" % (self.command, self.path), flush=True)
 
+    def do_POST(self):
+        # telemetry sink: append posted log lines to spike.log beside server/
+        if self.path != "/log":
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length).decode("utf-8", "replace")
+        from urllib.parse import parse_qs
+        fields = parse_qs(body)
+        line = (fields.get("line") or [""])[0]
+        realm = (fields.get("realm") or ["?"])[0]
+        log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "spike.log")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"{realm} {line}\n")
+        self.send_response(204)
+        self.end_headers()
+
     def do_HEAD(self):
         self._serve(head_only=True)
 

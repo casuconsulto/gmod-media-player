@@ -22,8 +22,17 @@ function GMP.Base()
 	return GMP.NormalizeBase(GMP.BaseURL:GetString())
 end
 
+-- telemetry: every log line also posts to <base>/log, appended server-side
+-- to spike.log, readable by tacitus via local-agent file reads. no more
+-- console paste relay. failures are silent by design.
 local function log(fmt, ...)
-	print(string.format("[gmp-spike] " .. fmt, ...))
+	local line = string.format("[gmp-spike] " .. fmt, ...)
+	print(line)
+	local base = GMP.Base()
+	if base ~= "" and http and http.Post then
+		http.Post(base .. "/log", { line = line, realm = SERVER and "server" or "client" },
+			function() end, function() end)
+	end
 end
 GMP.Log = log
 
