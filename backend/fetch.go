@@ -372,9 +372,15 @@ func (f *YtdlpFetcher) Search(query string, limit int) ([]SearchResult, error) {
 		if ch == "" {
 			ch = e.Uploader
 		}
+		thumb := e.Thumbnail
+		if thumb == "" {
+			// flat-playlist entries often omit thumbnail; canonical
+			// ytimg url derives from the video id alone
+			thumb = "https://i.ytimg.com/vi/" + e.ID + "/hqdefault.jpg"
+		}
 		results = append(results, SearchResult{
 			VideoID: e.ID, Title: e.Title, Duration: e.Duration,
-			Thumbnail: e.Thumbnail, Channel: ch,
+			Thumbnail: thumb, Channel: ch,
 		})
 	}
 	return results, nil

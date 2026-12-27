@@ -98,8 +98,9 @@ if CLIENT then
 			for _, f in ipairs(feats) do
 				if f == "showState" then hasStates = true end
 			end
-			GMP.Log("player page ready, features=%s",
-				util.TableToJSON(feats))
+			GMP.Log("player page ready, features=%s viewport=%s dpr=%s",
+				util.TableToJSON(feats), tostring(data.viewport),
+				tostring(data.dpr))
 			if not hasStates then
 				GMP.Log("player page is OLD (no tv states): restart "
 					.. "start.ps1 on the host so the backend self-updates")
@@ -230,10 +231,35 @@ if CLIENT then
 			-- center is fwd 6.5, right ~0, up 18.8. model scale is 2,
 			-- so double every number. entity origin is below the face;
 			-- quad at origin hangs down-left out of the frame.
-			local pos = self:GetPos()
+			local center = self:GetPos()
 				+ self:GetForward() * 13
 				+ self:GetUp() * 37.6
-			render.DrawQuadEasy(pos, self:GetForward(), 112, 66,
+			-- html material texture is power-of-two padded: panel is
+			-- 1280x720, texture 2048x1024, page occupies top-left
+			-- 62.5% x 70.3%. mapping the full texture onto the quad
+			-- left the ui at ~60% width with black right/bottom
+			-- (oz, 2026-12-26). draw with explicit uvs cropped to
+			-- the panel rect inside the texture.
+			local u1, v1 = 1, 1
+			local tex = self.Mat:GetTexture("$basetexture")
+			if tex then
+				local tw, th = tex:Width(), tex:Height()
+				if tw > 0 and th > 0 then
+					u1 = math.min(1, 1280 / tw)
+					v1 = math.min(1, 720 / th)
+					if not self.LoggedTex then
+						self.LoggedTex = true
+						GMP.Log("html texture %dx%d, uv crop %.3f x %.3f",
+							tw, th, u1, v1)
+					end
+				end
+			end
+			if u1 < 1 or v1 < 1 then
+				local m = Matrix()
+				m:SetScale(Vector(u1, v1, 1))
+				self.Mat:SetMatrix("$basetexturetransform", m)
+			end
+			render.DrawQuadEasy(center, self:GetForward(), 112, 66,
 				Color(255, 255, 255), 180)
 		end
 	end
@@ -248,12 +274,13 @@ if GMP_DEV_FETCH then
 end
 
 if SERVER then
-	-- all-on-screen variant: use the tv itself to enable search mode
-	-- when no request computer is spawned. typing panel is the same;
-	-- display and selection live on the tv either way.
+	-- screen use never starts capture: typing lives at the request
+	-- computer only (oz, 2026-12-26). client decides what use means
+	-- from its phase: queue highlighted result, pause/resume, or
+	-- nothing. see GMP.ScreenUse.
 	function ENT:AcceptInput(name, activator)
 		if name == "Use" and IsValid(activator) and activator:IsPlayer() then
-			activator:SendLua("GMP.StartCapture()")
+			activator:SendLua("GMP.ScreenUse()")
 		end
 	end
 end

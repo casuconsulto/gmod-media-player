@@ -32,7 +32,7 @@ function GMP.Base() return GMP.NormalizeBase(GMP.Backend:GetString()) end
 function GMP.Log(fmt, ...) MsgN(string.format("[gmp] " .. fmt, ...)) end
 -- bump on every lua change: dev-fetch freshness is otherwise unprovable
 -- from a console paste (stale lua = identical symptoms to live bugs)
-GMP.LuaVersion = "2026-12-26-capture2"
+GMP.LuaVersion = "2026-12-26-screenuse1"
 GMP.Log("lua version %s realm=%s", GMP.LuaVersion,
 	CLIENT and "client" or "server")
 
@@ -401,8 +401,27 @@ if CLIENT then
 		seedKeys()
 		GMP.PushTV()
 	end
-	-- legacy name: computer/screen use both land here
-	GMP.OpenComputer = GMP.StartCapture
+	-- screen use NEVER starts capture (oz, 2026-12-26: pressing e at
+	-- the tv locked him into typing; capture is the computer's job).
+	-- results phase: queue the highlighted result. typing: nothing.
+	-- otherwise: play/pause toggle when something is loaded.
+	function GMP.ScreenUse()
+		if GMP.Capture and GMP.Capture.phase == "results" then
+			GMP.Log("screen use: queue highlighted result")
+			GMP.TVQueueSelected()
+		elseif GMP.Capture then
+			GMP.Log("screen use ignored while typing at the computer")
+		elseif GMP.Now.item and GMP.Now.state == "playing" then
+			GMP.Log("screen use: pause")
+			sendCmd("pause")
+		elseif GMP.Now.item and GMP.Now.state == "paused" then
+			GMP.Log("screen use: resume")
+			sendCmd("resume")
+		else
+			GMP.Log("screen use: nothing loaded, capture lives "
+				.. "at the request computer")
+		end
+	end
 
 	net.Receive("gmp_search_results", function()
 		local data = util.JSONToTable(net.ReadString()) or {}
@@ -638,63 +657,47 @@ if CLIENT then
 			+ IN_ATTACK + IN_ATTACK2 + IN_USE + IN_JUMP + IN_DUCK
 			+ IN_SPEED + IN_WALK + IN_RELOAD + IN_ZOOM)
 	end)
-	-- eat only binds that would act on the world while typing. eating
-	-- ALL binds (previous version) likely consumed the key event at
-	-- bind-press stage before input.IsKeyDown polling ever saw it:
-	-- capture engaged, movement frozen, zero keys landed (oz,
-	-- 2026-12-26). CreateMove already strips movement/attack/use;
-	-- weapon switch + chat are the leaks. toggleconsole stays live.
-	hook.Add("PlayerBindPress", "gmp_capture_binds", function(ply, bind, pressed)
-		if not GMP.Capture then return end
-		if GMP.Capture.phase == "typing" then
-			if string.match(bind, "^slot%d") or bind == "invnext"
-				or bind == "invprev" or bind == "lastinv"
-				or string.match(bind, "^%+attack")
-				or string.match(bind, "^messagemode") then
-				return true
-			end
-			return
-		end
-		if pressed and (bind == "cancelselect") then
-			GMP.EndCapture()
-			return true
-		end
-	end)
-
 	-- diegetic selection: while search is on the tv, looking at a
 	-- result row highlights it, use (e) queues it, mouse wheel moves
-	-- the highlight. raycast eye -> screen entity -> quad uv; row
-	-- geometry mirrors player/index.html (header ~24% of height,
-	-- rows ~11% each, 6 shown).
-	local function tvLookEnt()
+	-- the highlight. look detection is ray-vs-quad math, not a trace:
+	-- the html quad is bigger than the rt_screen collision, so traces
+	-- at quad edges (or through the thin model) missed and wheel fell
+	-- through to weapon switch (oz, 2026-12-26). quad center/size
+	-- mirror gmp_screen Draw (rt_screen face x2: 112x66).
+	local function tvLookQuad()
 		local ply = LocalPlayer()
-		if not IsValid(ply) then return nil, nil end
-		local tr = util.TraceLine({
-			start = ply:EyePos(),
-			endpos = ply:EyePos() + ply:GetAimVector() * 1500,
-			filter = ply,
-		})
-		local ent = tr.Entity
-		if not IsValid(ent) or ent:GetClass() ~= "gmp_screen" then
-			return nil, nil
+		if not IsValid(ply) then return nil end
+		local eye, aim = ply:EyePos(), ply:GetAimVector()
+		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
+			local center = ent:GetPos() + ent:GetForward() * 13
+				+ ent:GetUp() * 37.6
+			local normal = ent:GetForward()
+			local denom = aim:Dot(normal)
+			if denom < -0.01 then -- facing the screen front
+				local t = (center - eye):Dot(normal) / denom
+				if t > 0 and t < 1500 then
+					local rel = (eye + aim * t) - center
+					local right = rel:Dot(ent:GetRight())
+					local up = rel:Dot(ent:GetUp())
+					if math.abs(right) <= 56
+						and math.abs(up) <= 33 then
+						return ent, right, up
+					end
+				end
+			end
 		end
-		return ent, tr
+		return nil
 	end
 	local function tvLookRow()
 		if not GMP.TV or not GMP.TV.results or #GMP.TV.results == 0 then
 			return nil
 		end
-		local ent, tr = tvLookEnt()
+		local ent, _, up = tvLookQuad()
 		if not ent then return nil end
-		-- quad center/size from gmp_screen Draw (rt_screen face x2)
-		local center = ent:GetPos() + ent:GetForward() * 13
-			+ ent:GetUp() * 37.6
-		local rel = tr.HitPos - center
-		local right = rel:Dot(ent:GetRight())
-		local up = rel:Dot(ent:GetUp())
-		if math.abs(right) > 56 or math.abs(up) > 33 then return nil end
 		local v = 0.5 - up / 66 -- 0 top, 1 bottom
-		local row = math.floor((v - 0.24) / 0.111)
+		-- header ~22.3% of height, rows 11.1% each, 6 shown;
+		-- mirrors player/index.html layout
+		local row = math.floor((v - 0.223) / 0.111)
 		if row < 0 or row >= math.min(6, #GMP.TV.results) then
 			return nil
 		end
@@ -707,26 +710,57 @@ if CLIENT then
 			useWasDown = input.IsKeyDown(KEY_E) return
 		end
 		local row = tvLookRow()
-		if row ~= nil and GMP.TVSetSelected
-			and row ~= (GMP.TV.selected or 0) then
+		if row ~= nil and row ~= (GMP.TV.selected or 0) then
 			GMP.TVSetSelected(row)
 		end
 		local useDown = input.IsKeyDown(KEY_E)
-		if useDown and not useWasDown and row ~= nil
-			and GMP.TVQueueSelected then
+		if useDown and not useWasDown and row ~= nil then
 			GMP.TVQueueSelected()
 		end
 		useWasDown = useDown
 	end)
-	hook.Add("PlayerBindPress", "gmp_tv_scroll", function(ply, bind, pressed)
-		if not GMP.TV or not pressed then return end
+	-- one bind hook for both phases, so hook order can never eat the
+	-- wheel before scroll sees it. eat only binds that would act on
+	-- the world: eating ALL binds consumed key events before
+	-- input.IsKeyDown polling saw them (oz, 2026-12-26). CreateMove
+	-- already strips movement/attack/use while typing; weapon switch
+	-- + chat are the leaks. toggleconsole stays live. results phase:
+	-- wheel/slot binds scroll the highlight while looking at the tv,
+	-- and are eaten there so weapons never switch mid-browse; not
+	-- looking at the tv, binds behave normally.
+	local lastWheel = 0
+	hook.Add("PlayerBindPress", "gmp_capture_binds", function(ply, bind, pressed)
+		if not GMP.Capture then return end
+		if GMP.Capture.phase == "typing" then
+			if string.match(bind, "^slot%d") or bind == "invnext"
+				or bind == "invprev" or bind == "lastinv"
+				or string.match(bind, "^%+attack")
+				or string.match(bind, "^messagemode") then
+				return true
+			end
+			return
+		end
+		-- results phase
+		if pressed and bind == "cancelselect" then
+			GMP.EndCapture()
+			return true
+		end
 		local dir = (bind == "invnext" or bind == "mwheeldown") and 1
 			or (bind == "invprev" or bind == "mwheelup") and -1 or 0
-		if dir == 0 then return end
-		if not tvLookEnt() then return end -- only while looking at the tv
-		if GMP.TVSetSelected then
-			GMP.TVSetSelected((GMP.TV.selected or 0) + dir)
-			return true -- eat weapon switch while browsing the tv
+		if dir ~= 0 then
+			if not tvLookQuad() then return end
+			-- wheel binds may fire press+release; one notch, one step
+			if CurTime() - lastWheel > 0.03 then
+				lastWheel = CurTime()
+				GMP.Log("wheel %s: highlight -> %d", bind,
+					math.Clamp((GMP.TV.selected or 0) + dir, 0,
+						math.max(0, #(GMP.TV.results or {}) - 1)))
+				GMP.TVSetSelected((GMP.TV.selected or 0) + dir)
+			end
+			return true
+		end
+		if string.match(bind, "^slot%d") and tvLookQuad() then
+			return true
 		end
 	end)
 end

@@ -5,8 +5,9 @@
     width:100vw;height:100vh;font-family:system-ui,sans-serif;color:#f2f2f2}
   video{position:fixed;inset:0;width:100vw;height:100vh;display:block;
     background:#000;object-fit:contain}
-  #overlay{position:fixed;inset:0;display:none;flex-direction:column;
-    background:#101014;padding:3.75vw 5.00vw;box-sizing:border-box}
+  #overlay{position:fixed;inset:0;width:100vw;height:100vh;display:none;
+    flex-direction:column;background:#101014;padding:3.75vw 5.00vw;
+    box-sizing:border-box}
   .kicker{font-size:1.72vw;letter-spacing:0.23vw;color:#b8b8c0;text-transform:lowercase}
   .big{font-size:4.22vw;font-weight:700;line-height:1.15;margin:0.78vw 0 1.41vw;
     text-transform:lowercase}
@@ -30,17 +31,26 @@
   .query .cursor{display:inline-block;width:1.72vw;height:3.44vw;background:#f2f2f2;
     vertical-align:-0.47vw;margin-left:0.47vw;animation:blink 1s steps(1) infinite}
   @keyframes blink{50%{opacity:0}}
-  .results{flex:1;min-height:0;overflow:hidden}
-  .result{display:flex;gap:1.56vw;align-items:center;padding:0.78vw 1.41vw;
-    border:0.23vw solid transparent;border-radius:0.62vw;font-size:2.34vw}
-  .result img{width:7.50vw;height:4.22vw;object-fit:cover;flex:none;
-    border-radius:0.39vw;background:#000}
-  .result .mark{width:2.66vw;flex:none;font-weight:700}
+  /* results: list left ~55%, selected pane right (oz, 2026-12-26).
+     row height 6.25vw = 11.1% of 56.25vw viewport height; lua
+     look-to-select geometry mirrors header 22.3% + rows 11.1%. */
+  .split{display:flex;gap:3.00vw;flex:1;min-height:0;width:100%}
+  .results{width:55%;flex:none;min-height:0;overflow:hidden}
+  .result{display:flex;gap:1.25vw;align-items:center;height:6.25vw;
+    box-sizing:border-box;padding:0 1.25vw;
+    border:0.23vw solid transparent;border-radius:0.62vw;font-size:2.19vw}
+  .result .mark{width:2.50vw;flex:none;font-weight:700}
   .result .rt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;
     text-overflow:ellipsis}
-  .result .rm{flex:none;color:#b8b8c0;font-size:1.88vw}
+  .result .rm{flex:none;color:#b8b8c0;font-size:1.72vw}
   .result.sel{border-color:#f2f2f2;background:#f2f2f2;color:#101014}
   .result.sel .rm{color:#33333a}
+  .pane{flex:1;min-width:0;display:flex;flex-direction:column}
+  .pane img{width:100%;aspect-ratio:16/9;object-fit:cover;
+    border:0.23vw solid #f2f2f2;border-radius:0.78vw;background:#000}
+  .pane .pt{font-size:2.66vw;font-weight:700;line-height:1.25;
+    margin-top:1.56vw}
+  .pane .pm{font-size:2.03vw;color:#b8b8c0;margin-top:0.62vw}
   .errbox{display:flex;gap:2.19vw;align-items:flex-start}
   .errmark{flex:none;width:6.56vw;height:6.56vw;border:0.39vw solid #f2f2f2;
     border-radius:50%;font-size:4.38vw;font-weight:700;text-align:center;
@@ -86,6 +96,15 @@ function fmtDur(sec) {
   return (h ? h + ":" + (m < 10 ? "0" : "") : "") + m + ":" +
     (s < 10 ? "0" : "") + s;
 }
+function thumbUrl(r) {
+  if (!r) return "";
+  if (r.thumbnail) return r.thumbnail;
+  // flat-playlist search entries often omit thumbnail; the canonical
+  // ytimg url is derivable from the video id alone
+  if (r.video_id) return "https://i.ytimg.com/vi/" + r.video_id +
+    "/hqdefault.jpg";
+  return "";
+}
 function queueHtml(queue) {
   if (!queue || !queue.length) return "";
   var items = queue.slice(0, 5).map(function (q, i) {
@@ -130,15 +149,24 @@ function renderSearching(st) {
       ? "no results yet — keep typing, or press enter"
       : "type — your words land here") + "</div>";
   } else {
-    body = '<div class="results">' + results.slice(0, 6).map(function (r, i) {
-      var meta = [r.channel, r.duration ? fmtDur(r.duration) : ""]
-        .filter(Boolean).join(" · ");
-      return '<div class="result' + (i === sel ? " sel" : "") + '">' +
-        '<div class="mark">' + (i === sel ? "▶" : "") + "</div>" +
-        (r.thumbnail ? '<img alt="" src="' + esc(r.thumbnail) + '">' : "") +
-        '<div class="rt">' + esc(r.title) + "</div>" +
-        '<div class="rm">' + esc(meta) + "</div></div>";
-    }).join("") + "</div>";
+    var cur = results[sel] || {};
+    var curMeta = [cur.channel, cur.duration ? fmtDur(cur.duration) : ""]
+      .filter(Boolean).join(" · ");
+    body = '<div class="split"><div class="results">' +
+      results.slice(0, 6).map(function (r, i) {
+        return '<div class="result' + (i === sel ? " sel" : "") + '">' +
+          '<div class="mark">' + (i === sel ? "▶" : "") + "</div>" +
+          '<div class="rt">' + esc(r.title) + "</div>" +
+          '<div class="rm">' +
+          esc(r.duration ? fmtDur(r.duration) : "") + "</div></div>";
+      }).join("") + "</div>" +
+      '<div class="pane">' +
+      (thumbUrl(cur)
+        ? '<img alt="" src="' + esc(thumbUrl(cur)) +
+          '" onerror="this.style.visibility=\'hidden\'">'
+        : "") +
+      '<div class="pt">' + esc(cur.title || "") + "</div>" +
+      '<div class="pm">' + esc(curMeta) + "</div></div></div>";
   }
   show('<div class="kicker">search youtube</div>' +
     '<div class="query">' + esc(st.query || "") +
@@ -243,7 +271,9 @@ window.gmpPlayer = {
   report: function () { emit("report", snapshot()); }
 };
 emit("ready", { userAgent: navigator.userAgent,
-  features: ["showState", "searching", "loading"] });
+  features: ["showState", "searching", "loading", "selected-pane"],
+  viewport: window.innerWidth + "x" + window.innerHeight,
+  dpr: window.devicePixelRatio || 1 });
 
 // local verification only: ?demo=idle|searching|loading|error renders a
 // sample state without lua. never set in gmod.
@@ -254,11 +284,11 @@ if (demo) {
     searching: { mode: "searching", query: "never gonna give you up",
       selected: 1, results: [
         { title: "Rick Astley - Never Gonna Give You Up (Official Video)",
-          duration: 214, channel: "Rick Astley" },
+          duration: 214, channel: "Rick Astley", video_id: "dQw4w9WgXcQ" },
         { title: "Never Gonna Give You Up (2022 Remaster)",
-          duration: 214, channel: "Rick Astley" },
+          duration: 214, channel: "Rick Astley", video_id: "dQw4w9WgXcQ" },
         { title: "Rick Astley - Never Gonna Give You Up (Karaoke)",
-          duration: 253, channel: "Sing King" } ] },
+          duration: 253, channel: "Sing King", video_id: "dQw4w9WgXcQ" } ] },
     loading: { mode: "loading", stage: "fetching", progress: 0.42,
       title: "Rick Astley - Never Gonna Give You Up (Official Video)",
       requester: "oz",
