@@ -28,6 +28,22 @@ function ENT:GetQuad()
 	return self:GetPos() + self:GetForward() * 13
 		+ self:GetUp() * 37.6, 112, 66
 end
+-- where the page actually draws. nearest-audio mode shares one
+-- 1280x720 panel across every screen (see CLIENT below), so the
+-- page letterboxes 16:9 centered inside the pane: video fills the
+-- pane width on tall/square panes, fills height on wide ones,
+-- never stretched, never postage-stamp. all-audio mode panels are
+-- aspect-matched per pane, so display rect == quad.
+function ENT:GetDisplayRect()
+	local center, qw, qh = self:GetQuad()
+	if CLIENT and GMP.PaneAudioMode and GMP.PaneAudioMode() == "all"
+		and not self.UseShared then
+		return center, qw, qh
+	end
+	local aspect = 16 / 9
+	if qw / qh > aspect then return center, qh * aspect, qh end
+	return center, qw, qw / aspect
+end
 
 -- immovable furniture (oz, 2026-12-26: tv knocked flat mid-kazoo).
 -- EnableMotion(false) alone wasn't enough: SpawnFunction's Activate()
@@ -106,13 +122,42 @@ if CLIENT then
 		return 1280, h
 	end
 
-	function ENT:OpenPlayer()
-		if IsValid(self.Panel) then self.Panel:Remove() end
-		self.Mat = nil
-		self.AppliedKey = nil
-		self.LoggedTex = nil
+	-- multi-pane (oz, 2026-12-26: ~7 panes, only one playing, rest
+	-- black; each pane own audio, funny desync). root cause class:
+	-- every pane owned a DHTML panel stacked at hud 0,0, and cef
+	-- only keeps painting/playing one of them reliably -- loading ui
+	-- rendered on all, video frames froze black on all but one.
+	-- fix is architectural, not per-panel tuning: all panes mirror
+	-- the same queue/clock anyway, so nearest-audio mode (default)
+	-- shares ONE panel/video/audio source and draws its texture on
+	-- every quad. late-drawn panes mirror instantly, mid-video, at
+	-- the server-clock offset by construction. volume comes from
+	-- the nearest pane; the rest are silent because there is only
+	-- one source. gmp_pane_audio=all restores per-pane panels
+	-- (desync chaos, opt-in), capped so cef cost stays bounded.
+	local onPlayerEvent, applyTo -- defined below, used by makePanel
+	local PANEL_CAP = 8
+	local shared = { Panel = nil, Ready = false }
+	GMP.SharedPanel = shared
+
+	local function resetTarget(t)
+		t.Ready = false
+		t.AppliedKey = nil
+		-- PlayKey too: a recreated panel with a stale PlayKey never
+		-- gets play() for the current item and sits black forever
+		t.PlayKey = nil
+		t.LoggedMode = nil
+		t.WasPlaying = false
+		t.Mat = nil
+		t.LoggedTex = nil
+		t.PanelSizedFor = nil
+	end
+
+	local function makePanel(target, w, h)
+		if IsValid(target.Panel) then target.Panel:Remove() end
+		resetTarget(target)
 		local panel = vgui.Create("DHTML", GetHUDPanel())
-		panel:SetSize(self:DesiredPanelSize())
+		panel:SetSize(w, h)
 		-- offscreen but painted: slice 0 showed hidden/alpha-0 panels
 		-- may never load; texture is drawn on the screen entity
 		panel:SetPos(0, 0)
@@ -121,8 +166,7 @@ if CLIENT then
 		panel:SetMouseInputEnabled(false)
 		panel:SetKeyboardInputEnabled(false)
 		panel:SetVisible(true)
-		self.Panel = panel
-		local ent = self
+		target.Panel = panel
 		-- js errors land in console with [gmp] instead of silence:
 		-- an old player page (backend not restarted) is exactly the
 		-- failure that read as a black tv on 2026-12-26
@@ -131,13 +175,15 @@ if CLIENT then
 		end
 		panel.OnBeginLoadingDocument = function()
 			panel:AddFunction("gmp", "onEvent", function(kind, json)
-				ent:OnPlayerEvent(kind, json)
+				onPlayerEvent(target, kind, json)
 			end)
 		end
 		panel.OnDocumentReady = function()
-			ent.Ready = true
+			target.Ready = true
 			panel:RunJavascript("gmpPlayer.probe()")
-			ent:ApplyState(true)
+			-- replay current state into the fresh panel: a pane
+			-- drawn mid-video joins at the server-clock offset
+			applyTo(target, true)
 		end
 		local base = GMP.Base()
 		if base ~= "" then
@@ -149,9 +195,70 @@ if CLIENT then
 		else
 			GMP.Log("gmp_backend unset; set it then respawn the screen")
 		end
+		return panel
 	end
 
-	function ENT:OnPlayerEvent(kind, json)
+	local function ensureShared()
+		if not IsValid(shared.Panel) then makePanel(shared, 1280, 720) end
+		return shared
+	end
+
+	function ENT:PanelTarget()
+		if GMP.PaneAudioMode and GMP.PaneAudioMode() == "all"
+			and not self.UseShared then
+			if not IsValid(self.Panel) then self:OpenPlayer() end
+			return self
+		end
+		return ensureShared()
+	end
+
+	function ENT:OpenPlayer()
+		if not (GMP.PaneAudioMode and GMP.PaneAudioMode() == "all") then
+			if IsValid(self.Panel) then self.Panel:Remove() end
+			self.Panel = nil
+			self.UseShared = true
+			ensureShared()
+			return
+		end
+		-- all-audio chaos mode: per-pane panels, capped. panes past
+		-- the cap mirror the shared panel (picture, no own audio)
+		local count = 0
+		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
+			if ent ~= self and IsValid(ent.Panel) then
+				count = count + 1
+			end
+		end
+		if count >= PANEL_CAP then
+			self.UseShared = true
+			if not self.CapLogged then
+				self.CapLogged = true
+				GMP.Log("pane panel cap %d reached; this pane "
+					.. "mirrors the shared panel", PANEL_CAP)
+			end
+			ensureShared()
+			return
+		end
+		self.UseShared = false
+		makePanel(self, self:DesiredPanelSize())
+	end
+
+	-- convar flip / reload: tear down every panel shape, rebuild in
+	-- the new mode, replay state
+	function GMP.RefreshPanels()
+		if IsValid(shared.Panel) then shared.Panel:Remove() end
+		shared.Panel = nil
+		resetTarget(shared)
+		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
+			if IsValid(ent.Panel) then ent.Panel:Remove() end
+			ent.Panel = nil
+			ent.CapLogged = nil
+			if ent.OpenPlayer then ent:OpenPlayer() end
+		end
+		GMP.Log("panels refreshed, pane audio=%s",
+			GMP.PaneAudioMode and GMP.PaneAudioMode() or "nearest")
+	end
+
+	onPlayerEvent = function(self, kind, json)
 		local data = util.JSONToTable(json or "") or {}
 		if kind == "ready" then
 			local feats = data.features or {}
@@ -182,9 +289,7 @@ if CLIENT then
 			GMP.Log("player error: %s", util.TableToJSON(data))
 		elseif kind == "stalled" or kind == "waiting" then
 			-- stall recovery anchors on server clock, not currentTime
-			timer.Simple(3, function()
-				if IsValid(self) then self:ApplyState(true, true) end
-			end)
+			timer.Simple(3, function() applyTo(self, true, true) end)
 		end
 	end
 
@@ -196,7 +301,7 @@ if CLIENT then
 	-- running, selecting queues next, esc returns to full video.
 	-- key covers everything rendered, progress included, so loading
 	-- updates actually reach the page.
-	function ENT:ApplyState(force, reanchor)
+	applyTo = function(self, force, reanchor)
 		if not IsValid(self.Panel) or not self.Ready then
 			-- replayed by OnDocumentReady -> ApplyState(true)
 			GMP.Log("tv state held: panel not ready yet")
@@ -245,7 +350,7 @@ if CLIENT then
 		end
 		local key = util.TableToJSON(st) .. "|" .. now.state .. "|"
 			.. tostring(now.started_at) .. "|" .. tostring(now.offset_at_start)
-		if not force and key == self.AppliedKey then return end
+		if key == self.AppliedKey and not reanchor then return end
 		self.AppliedKey = key
 		if st.mode ~= self.LoggedMode then
 			self.LoggedMode = st.mode
@@ -282,9 +387,23 @@ if CLIENT then
 		end
 	end
 
-	-- distance attenuation + per-player volume, applied 2x/sec
+	function ENT:ApplyState(force, reanchor)
+		applyTo(self:PanelTarget(), force, reanchor)
+	end
+
+	-- distance attenuation + per-player volume, applied 2x/sec.
+	-- nearest mode: one shared source, volume from the NEAREST
+	-- screen, computed once per interval no matter how many panes
+	-- think. all mode: each pane's own panel, own distance.
 	function ENT:Think()
-		if IsValid(self.Panel) then
+		-- render bounds from live quad: networked pane size can land
+		-- after client Initialize, and stale tv-size bounds cull
+		-- big panes whose origin leaves the view
+		local _, qw, qh = self:GetQuad()
+		local r = math.max(qw, qh)
+		self:SetRenderBounds(Vector(-r, -r, -r), Vector(r, r, r))
+		local target = self:PanelTarget()
+		if target == self and IsValid(self.Panel) then
 			local dw, dh = self:DesiredPanelSize()
 			local pw, ph = self.Panel:GetSize()
 			-- once per desired size: vgui scaling may report a
@@ -301,18 +420,40 @@ if CLIENT then
 				self.LoggedTex = nil
 			end
 		end
-		if IsValid(self.Panel) and self.Ready then
-			local ply = LocalPlayer()
+		if IsValid(target.Panel) and target.Ready then
 			local vol = GMP.Volume:GetFloat()
-			if IsValid(ply) then
-				local dist = ply:GetPos():Distance(self:GetPos())
-				vol = vol * math.Clamp(1 - (dist - 200) / 1200, 0, 1)
-			end
-			if GMP.MuteUnfocused:GetBool() and not system.HasFocus() then
+			if GMP.MuteUnfocused:GetBool()
+				and not system.HasFocus() then
 				vol = 0
 			end
-			self.Panel:RunJavascript(string.format(
-				"gmpPlayer.setVolume(%.3f)", vol))
+			local ply = LocalPlayer()
+			if target == self then
+				if IsValid(ply) then
+					local dist = ply:GetPos():Distance(self:GetPos())
+					vol = vol * math.Clamp(
+						1 - (dist - 200) / 1200, 0, 1)
+				end
+				target.Panel:RunJavascript(string.format(
+					"gmpPlayer.setVolume(%.3f)", vol))
+			elseif CurTime() - (GMP.SharedVolAt or 0) > 0.5 then
+				GMP.SharedVolAt = CurTime()
+				-- nearest pane owns the one audio source
+				local nearest = math.huge
+				if IsValid(ply) then
+					for _, ent in ipairs(
+						ents.FindByClass("gmp_screen")) do
+						local d = ply:GetPos():Distance(
+							ent:GetPos())
+						if d < nearest then nearest = d end
+					end
+				end
+				if nearest ~= math.huge then
+					vol = vol * math.Clamp(
+						1 - (nearest - 200) / 1200, 0, 1)
+				end
+				target.Panel:RunJavascript(string.format(
+					"gmpPlayer.setVolume(%.3f)", vol))
+			end
 		end
 		self:NextThink(CurTime() + 0.5)
 		return true
@@ -324,18 +465,26 @@ if CLIENT then
 		-- the whole model garbles the page
 		local pane = self.GetIsPane and self:GetIsPane()
 		if not pane then self:DrawModel() end
-		if IsValid(self.Panel) then self.Panel:UpdateHTMLTexture() end
-		if not self.Mat and IsValid(self.Panel) then
-			self.Mat = self.Panel:GetHTMLMaterial()
+		local target = self:PanelTarget()
+		-- one texture update per frame total, however many panes
+		-- draw the shared panel this frame
+		if IsValid(target.Panel)
+			and target.UpdatedFrame ~= FrameNumber() then
+			target.UpdatedFrame = FrameNumber()
+			target.Panel:UpdateHTMLTexture()
 		end
-		if self.Mat then
-			render.SetMaterial(self.Mat)
+		if not target.Mat and IsValid(target.Panel) then
+			target.Mat = target.Panel:GetHTMLMaterial()
+		end
+		if target.Mat then
+			render.SetMaterial(target.Mat)
 			-- rt_screen screen face (gm-mediaplayer model config):
 			-- 56x33, top-left at fwd 6.5 / right 27.9 / up 35.3, so
 			-- center is fwd 6.5, right ~0, up 18.8. model scale is 2,
 			-- so double every number. entity origin is below the face;
 			-- quad at origin hangs down-left out of the frame.
 			local center, qw, qh = self:GetQuad()
+			local _, dw, dh = self:GetDisplayRect()
 			-- html material texture is power-of-two padded: page
 			-- occupies the top-left panel rect of a larger texture.
 			-- first fix cropped via $basetexturetransform scale and
@@ -348,8 +497,10 @@ if CLIENT then
 			-- exactly and the ui fills the quad edge to edge.
 			local u1, v1 = 1, 1
 			local pw, ph = 1280, 720
-			if IsValid(self.Panel) then pw, ph = self.Panel:GetSize() end
-			local tex = self.Mat:GetTexture("$basetexture")
+			if IsValid(target.Panel) then
+				pw, ph = target.Panel:GetSize()
+			end
+			local tex = target.Mat:GetTexture("$basetexture")
 			if tex then
 				local tw, th = tex:Width(), tex:Height()
 				if tw > 0 and th > 0 then
@@ -357,8 +508,8 @@ if CLIENT then
 					v1 = math.min(1, ph / th)
 					local sig = string.format("%dx%d/%dx%d",
 						pw, ph, tw, th)
-					if self.LoggedTex ~= sig then
-						self.LoggedTex = sig
+					if target.LoggedTex ~= sig then
+						target.LoggedTex = sig
 						GMP.Log("html panel %dx%d texture %dx%d, "
 							.. "uv crop %.3f x %.3f quad %.0fx%.0f",
 							pw, ph, tw, th, u1, v1, qw, qh)
@@ -396,8 +547,9 @@ if CLIENT then
 				render.DrawQuad(b1, b2, b3, b4, Color(18, 18, 20))
 				render.DrawQuad(b4, b3, b2, b1, Color(18, 18, 20))
 			end
-			render.SetMaterial(self.Mat)
-			local tl, tr, br, bl = corners(center, qw, qh)
+			render.SetMaterial(target.Mat)
+			-- letterboxed display rect centered in the pane
+			local tl, tr, br, bl = corners(center, dw, dh)
 			local normal = self:GetForward()
 			mesh.Begin(MATERIAL_QUADS, 2)
 				mesh.Position(tl) mesh.Normal(normal)
@@ -434,6 +586,15 @@ if CLIENT then
 
 	function ENT:OnRemove()
 		if IsValid(self.Panel) then self.Panel:Remove() end
+		local others = 0
+		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
+			if ent ~= self then others = others + 1 end
+		end
+		if others == 0 and IsValid(shared.Panel) then
+			shared.Panel:Remove()
+			shared.Panel = nil
+			resetTarget(shared)
+		end
 	end
 end
 

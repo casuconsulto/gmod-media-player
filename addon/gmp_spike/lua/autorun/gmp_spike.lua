@@ -16,6 +16,20 @@ if CLIENT then
 	GMP.Volume = CreateClientConVar("gmp_volume", "1", true, false, "volume 0..1")
 	GMP.MuteUnfocused = CreateClientConVar("gmp_mute_unfocused", "0", true, false,
 		"mute when window loses focus")
+	-- multi-pane audio (oz, 2026-12-26): every pane is its own audio
+	-- source and they desync funny. default nearest: one shared panel
+	-- for every screen, volume from the nearest pane, others silent
+	-- by construction. "all" keeps per-pane panels + desync chaos.
+	GMP.PaneAudio = CreateClientConVar("gmp_pane_audio", "nearest", true,
+		false, "nearest = one shared panel/audio, all = per-pane chaos")
+	cvars.AddChangeCallback("gmp_pane_audio", function()
+		if GMP.RefreshPanels then GMP.RefreshPanels() end
+	end, "gmp_pane_audio")
+end
+function GMP.PaneAudioMode()
+	if CLIENT and GMP.PaneAudio
+		and GMP.PaneAudio:GetString() == "all" then return "all" end
+	return "nearest"
 end
 
 function GMP.NormalizeBase(raw)
@@ -32,7 +46,7 @@ function GMP.Base() return GMP.NormalizeBase(GMP.Backend:GetString()) end
 function GMP.Log(fmt, ...) MsgN(string.format("[gmp] " .. fmt, ...)) end
 -- bump on every lua change: dev-fetch freshness is otherwise unprovable
 -- from a console paste (stale lua = identical symptoms to live bugs)
-GMP.LuaVersion = "2026-12-26-cullfix1"
+GMP.LuaVersion = "2026-12-26-multipane1"
 GMP.Log("lua version %s realm=%s", GMP.LuaVersion,
 	CLIENT and "client" or "server")
 
@@ -51,6 +65,7 @@ if SERVER then
 	util.AddNetworkString("gmp_search")
 	util.AddNetworkString("gmp_search_results")
 	util.AddNetworkString("gmp_notice")
+	util.AddNetworkString("gmp_pane_cancel")
 
 	local function notice(ply, msg)
 		if IsValid(ply) then
@@ -58,7 +73,7 @@ if SERVER then
 		else GMP.Log("%s", msg) end
 	end
 
-	local function broadcast()
+	local function broadcast(ply)
 		net.Start("gmp_state")
 		net.WriteString(util.TableToJSON({
 			now = { state = GMP.Now.state, item = GMP.Now.item,
@@ -67,9 +82,16 @@ if SERVER then
 				server_time = CurTime() },
 			queue = GMP.Queue,
 		}))
-		net.Broadcast()
+		if IsValid(ply) then net.Send(ply) else net.Broadcast() end
 	end
 	GMP.Broadcast = broadcast
+	-- late joiners get current state without waiting for the next
+	-- queue event; client anchors playback on server_time skew
+	hook.Add("PlayerInitialSpawn", "gmp_state_sync", function(ply)
+		timer.Simple(2, function()
+			if IsValid(ply) then broadcast(ply) end
+		end)
+	end)
 
 	local function backendCall(method, path, body, onOk, onFail)
 		local base = GMP.Base()
@@ -697,7 +719,12 @@ if CLIENT then
 		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
 			-- per-entity quad: tv preset or drawn pane rectangle
 			local center, qw, qh
-			if ent.GetQuad then center, qw, qh = ent:GetQuad()
+			-- display rect, not raw quad: shared-panel mode
+			-- letterboxes 16:9 inside the pane, and look geometry
+			-- must map to where the page actually is
+			if ent.GetDisplayRect then
+				center, qw, qh = ent:GetDisplayRect()
+			elseif ent.GetQuad then center, qw, qh = ent:GetQuad()
 			else
 				center = ent:GetPos() + ent:GetForward() * 13
 					+ ent:GetUp() * 37.6
@@ -1000,8 +1027,10 @@ if SERVER then
 end
 scripted_ents.Register(COMPUTER, "gmp_computer")
 
--- draw-a-screen tool (oz, 2026-12-26): aim at a wall, click one
--- corner, drag, release at the opposite corner; a pane of that size
+-- draw-a-screen tool (oz, 2026-12-26): aim at a wall, click the
+-- top-left corner, click the bottom-right corner (two clicks, not
+-- drag-release: dragging made unintended proportions); a pane of
+-- that size
 -- appears and the video is sized to it. projector on any wall; the tv
 -- entity is the preset. registered into the toolgun's tool table from
 -- autorun because dev-fetch delivers exactly two files and the
@@ -1036,6 +1065,12 @@ local function paneRect(a, b, normal, owner)
 end
 GMP.PaneRect = paneRect
 
+if SERVER then
+	net.Receive("gmp_pane_cancel", function(_, ply)
+		drags[ply] = nil
+	end)
+end
+
 local function ownerTrace(owner)
 	local tr = util.TraceLine({ start = owner:EyePos(),
 		endpos = owner:EyePos() + owner:GetAimVector() * 1500,
@@ -1043,11 +1078,11 @@ local function ownerTrace(owner)
 	return tr
 end
 
-local function finishDrag(owner)
+local function finishDrag(owner, tr)
 	local drag = drags[owner]
 	drags[owner] = nil
 	if not drag or not IsValid(owner) then return end
-	local tr = ownerTrace(owner)
+	tr = tr or ownerTrace(owner)
 	if not tr.Hit then return end
 	if CLIENT then return end -- server creates; client was previewing
 	if GMP.AdminOnly:GetBool() and not owner:IsAdmin() then
@@ -1091,10 +1126,11 @@ end
 if CLIENT then
 	language.Add("tool.gmp_draw_screen.name", "draw screen")
 	language.Add("tool.gmp_draw_screen.desc",
-		"drag corner to corner on a wall; the video is sized to the pane")
+		"click two corners on a wall; the video is sized to the pane")
 	language.Add("tool.gmp_draw_screen.left",
-		"click one corner, drag, release at the opposite corner")
-	language.Add("tool.gmp_draw_screen.right", "remove a drawn pane")
+		"click top-left corner, then click bottom-right corner")
+	language.Add("tool.gmp_draw_screen.right",
+		"cancel pending corner, or remove a drawn pane")
 	language.Add("tool.gmp_draw_screen.reload", "clear your panes")
 	-- live preview rectangle while dragging
 	hook.Add("PostDrawTranslucentRenderables", "gmp_pane_preview",
@@ -1135,6 +1171,15 @@ if CLIENT then
 end
 
 if CLIENT then
+	hook.Add("OnPauseMenuShow", "gmp_pane_esc_cancel", function()
+		local ply = LocalPlayer()
+		if IsValid(ply) and drags[ply] then
+			drags[ply] = nil
+			net.Start("gmp_pane_cancel") net.SendToServer()
+			GMP.Log("pane corner cancelled (esc)")
+			return false
+		end
+	end)
 	concommand.Add("gmp_equip_draw_screen", function()
 		RunConsoleCommand("gmod_toolmode", "gmp_draw_screen")
 		RunConsoleCommand("use", "gmod_tool")
@@ -1188,22 +1233,38 @@ local function registerDrawTool()
 	TOOL.ConfigName = "gmp_draw_screen"
 	TOOL.ClientConVar = {}
 	TOOL.LeftClickAutomatic = false
+	-- two clicks (oz, 2026-12-26): first click plants the
+	-- top-left corner, preview rectangle follows aim, second
+	-- click plants bottom-right and creates the pane. no
+	-- drag-release: holding the button while aiming skewed
+	-- proportions.
 	function TOOL:LeftClick(trace)
 		local owner = self:GetOwner()
 		if not IsValid(owner) or not trace.Hit then return false end
 		if trace.Entity and trace.Entity:IsPlayer() then return false end
-		drags[owner] = { corner = trace.HitPos,
-			normal = trace.HitNormal }
+		if drags[owner] then
+			finishDrag(owner, trace)
+		else
+			drags[owner] = { corner = trace.HitPos,
+				normal = trace.HitNormal }
+			if CLIENT then
+				GMP.Log("pane corner set; click opposite corner, "
+					.. "right-click or esc cancels")
+			end
+		end
 		return true
 	end
-	function TOOL:Think()
-		local owner = self:GetOwner()
-		if IsValid(owner) and drags[owner]
-			and not owner:KeyDown(IN_ATTACK) then
-			finishDrag(owner)
-		end
-	end
 	function TOOL:RightClick(trace)
+		local owner = self:GetOwner()
+		-- pending corner: right-click cancels it, removes nothing
+		if IsValid(owner) and drags[owner] then
+			drags[owner] = nil
+			if CLIENT then
+				net.Start("gmp_pane_cancel") net.SendToServer()
+				GMP.Log("pane corner cancelled (right-click)")
+			end
+			return true
+		end
 		if CLIENT then return true end
 		local owner = self:GetOwner()
 		if not IsValid(owner) then return false end
@@ -1236,15 +1297,22 @@ local function registerDrawTool()
 		return true
 	end
 	function TOOL:Holster()
+		-- tool switch cancels a pending corner in both realms
 		local owner = self:GetOwner()
-		if IsValid(owner) then drags[owner] = nil end
+		if IsValid(owner) and drags[owner] then
+			drags[owner] = nil
+			if CLIENT then
+				net.Start("gmp_pane_cancel") net.SendToServer()
+			end
+		end
 	end
 	function TOOL.BuildCPanel(panel)
 		if panel.Help then
-			panel:Help("click one corner of the screen on a wall, "
-				.. "drag, release at the opposite corner. right-click "
-				.. "removes a pane, reload clears yours. panes mirror "
-				.. "the same queue as the tv.")
+			panel:Help("click the top-left corner of the screen on "
+				.. "a wall, then click the bottom-right corner. "
+				.. "right-click or esc cancels a pending corner, "
+				.. "right-click a pane removes it, reload clears "
+				.. "yours. panes mirror the same queue as the tv.")
 		end
 	end
 	stored.Tool.gmp_draw_screen = TOOL
