@@ -4,8 +4,24 @@
   html,body{margin:0;padding:0;background:#000;overflow:hidden;
     width:100vw;height:100vh;font-family:system-ui,sans-serif;color:#f2f2f2}
   video{position:fixed;inset:0;width:100vw;height:100vh;display:block;
-    background:#000;object-fit:contain}
+    background:#000;object-fit:contain;z-index:0}
+  /* search over playback (oz, 2026-12-26): same <video> element,
+     css-shrunk to the corner, src never touched, server clock keeps
+     running. esc returns it to full screen. */
+  body.pip video{inset:auto;right:2.50vw;bottom:5.25vw;width:26vw;
+    height:14.63vw;z-index:5;border:0.23vw solid #f2f2f2;
+    border-radius:0.62vw}
+  #pipcap{position:fixed;right:2.50vw;bottom:2.50vw;width:26vw;
+    display:none;z-index:5;font-size:1.72vw;color:#f2f2f2;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    text-align:right}
+  #pipcap .bk{color:#b8b8c0;letter-spacing:0.16vw;font-size:1.41vw;
+    text-transform:lowercase}
+  /* keep the selected pane clear of the pip corner */
+  body.pip .pane img{width:82%}
+  body.pip .split{padding-bottom:6vw;box-sizing:border-box}
   #overlay{position:fixed;inset:0;width:100vw;height:100vh;display:none;
+    z-index:1;
     flex-direction:column;background:#101014;padding:3.75vw 5.00vw;
     box-sizing:border-box}
   .kicker{font-size:1.72vw;letter-spacing:0.23vw;color:#b8b8c0;text-transform:lowercase}
@@ -57,18 +73,20 @@
     line-height:6.56vw}
   #badge{position:fixed;left:2.81vw;bottom:2.50vw;display:none;max-width:70vw;
     background:rgba(16,16,20,.88);border:0.16vw solid #f2f2f2;border-radius:0.62vw;
-    padding:1.09vw 1.72vw;font-size:2.19vw}
+    padding:1.09vw 1.72vw;font-size:2.19vw;z-index:6}
   #badge .bk{font-size:1.41vw;letter-spacing:0.16vw;color:#b8b8c0;
     text-transform:lowercase}
 </style></head><body>
 <video id="v" preload="auto" playsinline></video>
 <div id="overlay"></div>
+<div id="pipcap"></div>
 <div id="badge"></div>
 <script>
 "use strict";
 var v = document.getElementById("v");
 var overlay = document.getElementById("overlay");
 var badge = document.getElementById("badge");
+var pipcap = document.getElementById("pipcap");
 var badgeTimer = null;
 
 function emit(kind, data) {
@@ -120,6 +138,28 @@ function show(html) {
   badge.style.display = "none";
 }
 function hideOverlay() { overlay.style.display = "none"; }
+// pip on/off is pure css on the playing element: no src change, no
+// reload, playback position untouched.
+function setPip(now) {
+  if (now && now.title) {
+    document.body.classList.add("pip");
+    pipcap.innerHTML = '<span class="bk">' +
+      (now.paused ? "paused" : "now playing") + "</span> " +
+      esc(now.title);
+    pipcap.style.display = "block";
+  } else {
+    document.body.classList.remove("pip");
+    pipcap.style.display = "none";
+  }
+}
+function nextLoadingHtml(st) {
+  var nl = st.next_loading;
+  if (!nl) return "";
+  var pct = (typeof nl.progress === "number" && nl.progress > 0)
+    ? " · " + Math.min(100, Math.round(nl.progress * 100)) + "%" : "";
+  return "loading next: " + esc(nl.title || "") + " · " +
+    esc(stages[nl.stage] || nl.stage || "loading") + pct;
+}
 
 var stages = {
   resolving: "resolving",
@@ -130,6 +170,7 @@ var stages = {
 };
 
 function renderIdle(st) {
+  setPip(null);
   v.pause();
   show('<div class="kicker">gmp</div>' +
     '<div class="big">nothing playing</div>' +
@@ -137,6 +178,7 @@ function renderIdle(st) {
     'search happens here on the tv</div>' + queueHtml(st.queue));
 }
 function renderSearching(st) {
+  setPip(st.now);
   var results = st.results || [];
   var sel = Math.max(0, Math.min(st.selected || 0, results.length - 1));
   var body;
@@ -173,11 +215,33 @@ function renderSearching(st) {
     '<span class="cursor"></span></div>' + body +
     '<div class="sub" style="margin-top:1.72vw">' +
     (st.phase === "results"
-      ? "look at a result · e queues it · wheel scrolls · esc/tab closes"
-      : "typing at the computer · enter submits · ctrl+v pastes · enter on empty uses clipboard · esc/tab pauses, e resumes") +
-    "</div>");
+      ? "look at a result · e queues " + (st.now ? "next" : "it") +
+        " · wheel scrolls · esc/tab " +
+        (st.now ? "back to video" : "closes")
+      : "typing at the computer · enter submits · ctrl+v pastes · enter on empty uses clipboard · esc/tab " +
+        (st.now ? "back to video" : "pauses") + ", e resumes") +
+    "</div>" +
+    (nextLoadingHtml(st)
+      ? '<div class="sub" style="margin-top:0.62vw">' +
+        nextLoadingHtml(st) + "</div>" : ""));
 }
 function renderLoading(st) {
+  if (st.now) {
+    // queued-next loading under current playback: small persistent
+    // indicator, never a full-screen takeover
+    setPip(null);
+    hideOverlay();
+    badge.innerHTML = '<div class="bk">loading next</div>' +
+      esc(st.title || "") + " · " +
+      esc(stages[st.stage] || "loading") +
+      ((typeof st.progress === "number" && st.progress > 0)
+        ? " · " + Math.min(100, Math.round(st.progress * 100)) + "%"
+        : "");
+    badge.style.display = "block";
+    if (badgeTimer) clearTimeout(badgeTimer);
+    return;
+  }
+  setPip(null);
   var stage = stages[st.stage] || "loading";
   var pct = (typeof st.progress === "number" && st.progress > 0)
     ? Math.min(100, Math.round(st.progress * 100)) : null;
@@ -199,6 +263,7 @@ function renderLoading(st) {
     "</div>");
 }
 function renderError(st) {
+  setPip(st.now);
   show('<div class="errbox"><div class="errmark">!</div><div>' +
     '<div class="kicker">could not play</div>' +
     '<div class="big" style="text-transform:none;font-size:3.28vw">' +
@@ -207,12 +272,18 @@ function renderError(st) {
     "</div></div>" + queueHtml(st.queue));
 }
 function renderPlayingBadge(st) {
+  setPip(null);
   hideOverlay();
+  var nl = nextLoadingHtml(st);
   badge.innerHTML = '<div class="bk">' +
-    (st.paused ? "paused" : "now playing") + "</div>" + esc(st.title || "");
+    (st.paused ? "paused" : "now playing") + "</div>" +
+    esc(st.title || "") +
+    (nl ? '<div class="bk" style="margin-top:0.47vw">' + nl +
+      "</div>" : "");
   badge.style.display = "block";
   if (badgeTimer) clearTimeout(badgeTimer);
-  if (!st.paused) badgeTimer = setTimeout(function () {
+  // queued-next loading indicator stays up while it loads
+  if (!st.paused && !nl) badgeTimer = setTimeout(function () {
     badge.style.display = "none";
   }, 6000);
 }
@@ -242,6 +313,7 @@ window.gmpPlayer = {
     else if (st.mode === "playing") renderPlayingBadge(st);
   },
   play: function (url, offset, paused) {
+    setPip(null);
     hideOverlay();
     if (v.currentSrc !== url) v.src = url;
     var apply = function () {
@@ -264,14 +336,13 @@ window.gmpPlayer = {
   setVolume: function (x) { v.volume = Math.max(0, Math.min(1, x)); },
   // legacy spike-era entry points, kept working
   showBuffering: function (title, thumbnail, status) {
-    v.pause();
     renderLoading({ title: title, thumbnail: thumbnail, stage: status });
   },
   showIdle: function () { renderIdle({}); },
   report: function () { emit("report", snapshot()); }
 };
 emit("ready", { userAgent: navigator.userAgent,
-  features: ["showState", "searching", "loading", "selected-pane"],
+  features: ["showState", "searching", "loading", "selected-pane", "pip"],
   viewport: window.innerWidth + "x" + window.innerHeight,
   dpr: window.devicePixelRatio || 1 });
 
@@ -282,6 +353,10 @@ if (demo) {
   var samples = {
     idle: { mode: "idle", queue: [{ title: "queued thing one" }] },
     searching: { mode: "searching", query: "never gonna give you up",
+      now: { title: "california gurls (official music video)",
+        paused: false },
+      next_loading: { title: "queued thing", stage: "fetching",
+        progress: 0.42 },
       selected: 1, results: [
         { title: "Rick Astley - Never Gonna Give You Up (Official Video)",
           duration: 214, channel: "Rick Astley", video_id: "dQw4w9WgXcQ" },

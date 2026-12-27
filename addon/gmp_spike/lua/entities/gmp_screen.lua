@@ -122,16 +122,20 @@ if CLIENT then
 		elseif kind == "stalled" or kind == "waiting" then
 			-- stall recovery anchors on server clock, not currentTime
 			timer.Simple(3, function()
-				if IsValid(self) then self:ApplyState(true) end
+				if IsValid(self) then self:ApplyState(true, true) end
 			end)
 		end
 	end
 
 	-- apply state to the player page as one json tv state. priority:
-	-- search (computer open, hdmi input) > error > loading > playing
-	-- > idle. key covers everything rendered, progress included, so
-	-- loading updates actually reach the page.
-	function ENT:ApplyState(force)
+	-- search (computer open) > error > loading > playing > idle.
+	-- search over playback is a layer, not an input switch (oz,
+	-- 2026-12-26): searching state carries now-playing so the page
+	-- shrinks the same <video> to a pip corner; server clock keeps
+	-- running, selecting queues next, esc returns to full video.
+	-- key covers everything rendered, progress included, so loading
+	-- updates actually reach the page.
+	function ENT:ApplyState(force, reanchor)
 		if not IsValid(self.Panel) or not self.Ready then
 			-- replayed by OnDocumentReady -> ApplyState(true)
 			GMP.Log("tv state held: panel not ready yet")
@@ -140,12 +144,29 @@ if CLIENT then
 		local now = GMP.Now
 		local item = now.item
 		local queue = {}
+		local nextLoading = nil
 		for _, q in ipairs(GMP.Queue or {}) do
 			table.insert(queue, { title = q.title })
+			if not nextLoading and q.state == "resolving" then
+				nextLoading = { title = q.title,
+					stage = q.job_state or "resolving",
+					progress = q.progress or 0 }
+			end
+		end
+		-- now-playing payload for the pip corner; only when a real
+		-- rendition is loaded (buffering has nothing to shrink)
+		local nowPlaying = nil
+		if item and item.media_url and (now.state == "playing"
+			or now.state == "paused") then
+			nowPlaying = { title = item.title,
+				paused = now.state == "paused" }
 		end
 		local st
-		if GMP.TV then
-			st = GMP.TV
+		if GMP.TV and not GMP.TV.hidden then
+			st = table.Copy(GMP.TV)
+			st.now = nowPlaying
+			st.queue = queue
+			st.next_loading = nextLoading
 		elseif now.state == "error" and item then
 			st = { mode = "error", title = item.title,
 				message = item.error or "failed", queue = queue }
@@ -156,7 +177,8 @@ if CLIENT then
 				progress = item.progress or 0, queue = queue }
 		elseif item then
 			st = { mode = "playing", title = item.title,
-				paused = now.state == "paused", queue = queue }
+				paused = now.state == "paused", queue = queue,
+				next_loading = nextLoading }
 		else
 			st = { mode = "idle", queue = queue }
 		end
@@ -172,10 +194,12 @@ if CLIENT then
 		if st.mode == "playing" then
 			self.WasPlaying = true
 			-- play() only when playback anchors change; queue/badge
-			-- updates must not re-seek (currentTime lies, slice 0)
+			-- updates must not re-seek (currentTime lies, slice 0).
+			-- returning from pip search must not re-seek either: the
+			-- video never stopped, only its css box changed.
 			local playKey = table.concat({ item.media_url or "", now.state,
 				tostring(now.started_at), tostring(now.offset_at_start) }, "|")
-			if force or playKey ~= self.PlayKey then
+			if reanchor or playKey ~= self.PlayKey then
 				self.PlayKey = playKey
 				local offset = GMP.ExpectedPosition()
 				panel:RunJavascript(string.format("gmpPlayer.play(%s,%.3f,%s)",

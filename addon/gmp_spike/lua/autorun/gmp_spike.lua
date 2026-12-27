@@ -32,7 +32,7 @@ function GMP.Base() return GMP.NormalizeBase(GMP.Backend:GetString()) end
 function GMP.Log(fmt, ...) MsgN(string.format("[gmp] " .. fmt, ...)) end
 -- bump on every lua change: dev-fetch freshness is otherwise unprovable
 -- from a console paste (stale lua = identical symptoms to live bugs)
-GMP.LuaVersion = "2026-12-26-screenuse1"
+GMP.LuaVersion = "2026-12-26-pip1"
 GMP.Log("lua version %s realm=%s", GMP.LuaVersion,
 	CLIENT and "client" or "server")
 
@@ -357,7 +357,9 @@ if CLIENT then
 		if not GMP.TV or not GMP.TV.results then return end
 		local r = GMP.TV.results[i + 1]
 		if not r then return end
-		GMP.Log("queue selected #%d %s", i + 1, tostring(r.title))
+		GMP.Log("queue %s #%d %s",
+			(GMP.Now.item and GMP.Now.state == "playing")
+				and "next" or "selected", i + 1, tostring(r.title))
 		sendCmd("queue", "https://www.youtube.com/watch?v=" .. r.video_id)
 		GMP.EndCapture(true)
 	end
@@ -373,8 +375,9 @@ if CLIENT then
 		GMP.TV.selected = sel
 		GMP.PushTV()
 	end
-	-- escape drops out of typing but the session persists: query
-	-- stays on the tv, walk back + e resumes where you left off.
+	-- escape drops out of typing and returns the tv to full video
+	-- (oz, 2026-12-26, search-over-playback pip); the session
+	-- persists hidden: walk back + e resumes where you left off.
 	-- enter/queue clears it; delete key clears the query outright.
 	function GMP.EndCapture(clear)
 		timer.Remove("gmp_tv_search")
@@ -383,7 +386,9 @@ if CLIENT then
 			GMP.TV = nil
 			GMP.Log("capture ended, tv back to playback state")
 		else
-			GMP.Log("capture paused, query preserved: %q", GMP.TV.query)
+			GMP.TV.hidden = true
+			GMP.Log("capture paused, tv back to video, query "
+				.. "preserved: %q", GMP.TV.query)
 		end
 		GMP.PushTV()
 	end
@@ -391,6 +396,7 @@ if CLIENT then
 		GMP.Log("capture start, lua version %s", GMP.LuaVersion)
 		GMP.Capture = { phase = "typing" }
 		if GMP.TV and GMP.TV.mode == "searching" then
+			GMP.TV.hidden = false
 			GMP.TV.phase = "typing"
 			GMP.Log("capture resumed, query: %q", GMP.TV.query or "")
 		else
