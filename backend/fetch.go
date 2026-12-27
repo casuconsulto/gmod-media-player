@@ -43,6 +43,17 @@ type Fetcher interface {
 type YtdlpFetcher struct {
 	Ytdlp  string
 	Ffmpeg string
+	// ExtractorArgs: optional yt-dlp --extractor-args value, e.g.
+	// "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416" on hosts
+	// with a PO-token provider. empty = yt-dlp defaults.
+	ExtractorArgs string
+}
+
+func (f *YtdlpFetcher) baseArgs() []string {
+	if f.ExtractorArgs == "" {
+		return nil
+	}
+	return []string{"--extractor-args", f.ExtractorArgs}
 }
 
 func watchURL(videoID string) string {
@@ -51,7 +62,7 @@ func watchURL(videoID string) string {
 
 // run argv, never a shell. videoID is regex-validated before it gets here.
 func (f *YtdlpFetcher) run(args ...string) ([]byte, error) {
-	cmd := exec.Command(f.Ytdlp, args...)
+	cmd := exec.Command(f.Ytdlp, append(f.baseArgs(), args...)...)
 	out, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -65,6 +76,9 @@ func (f *YtdlpFetcher) run(args ...string) ([]byte, error) {
 func classifyYtdlpError(stderr string) error {
 	low := strings.ToLower(stderr)
 	switch {
+	case strings.Contains(low, "sign in to confirm"):
+		return typed("unavailable",
+			"youtube bot-checks this host's ip; backend placement or po-token provider needed")
 	case strings.Contains(low, "private video"):
 		return typed("private", "video is private")
 	case strings.Contains(low, "age") && strings.Contains(low, "confirm"):
@@ -140,14 +154,13 @@ func (f *YtdlpFetcher) Fetch(videoID string, quality int, dest string,
 			_ = os.Remove(m)
 		}
 	}
-	args := []string{
+	args := append(f.baseArgs(),
 		"--no-playlist", "--no-warnings", "--newline",
 		"-f", formatSelector(quality),
 		"--merge-output-format", "webm",
 		"--progress-template", "download:%(progress._percent_str)s",
 		"-o", tmp,
-		watchURL(videoID),
-	}
+		watchURL(videoID))
 	cmd := exec.Command(f.Ytdlp, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

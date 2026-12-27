@@ -35,6 +35,7 @@ type Config struct {
 	Quality       int // max height, default 720
 	YtdlpPath     string
 	FfmpegPath    string
+	ExtractorArgs string
 	PublicBase    string // external base url for signed media urls, no trailing slash
 	PlayerDir     string // static player page dir, served at /player/
 	TokenFile     string // deploy token file, served unauthenticated at /.deploy-token
@@ -54,6 +55,7 @@ func configFromEnv() Config {
 		SignTTL:       time.Duration(envInt64("GMP_SIGN_TTL_SECONDS", 6*3600)) * time.Second,
 		Quality:       int(envInt64("GMP_QUALITY", 720)),
 		YtdlpPath:     envOr("GMP_YTDLP", "yt-dlp"),
+		ExtractorArgs: os.Getenv("GMP_YTDLP_EXTRACTOR_ARGS"),
 		FfmpegPath:    envOr("GMP_FFMPEG", "ffmpeg"),
 		PublicBase:    strings.TrimSuffix(os.Getenv("GMP_PUBLIC_BASE"), "/"),
 		PlayerDir:     envOr("GMP_PLAYER_DIR", "./player"),
@@ -617,7 +619,7 @@ func (s *Server) activeJobs() int {
 
 func main() {
 	cfg := configFromEnv()
-	s, err := NewServer(cfg, &YtdlpFetcher{Ytdlp: cfg.YtdlpPath, Ffmpeg: cfg.FfmpegPath})
+	s, err := NewServer(cfg, &YtdlpFetcher{Ytdlp: cfg.YtdlpPath, Ffmpeg: cfg.FfmpegPath, ExtractorArgs: cfg.ExtractorArgs})
 	if err != nil {
 		log.Fatal(err)
 	}
