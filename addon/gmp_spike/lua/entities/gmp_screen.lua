@@ -99,31 +99,61 @@ if CLIENT then
 		end
 	end
 
-	-- apply server state to the player. force re-seeks even if the item
-	-- is unchanged (stall recovery / late join).
+	-- apply state to the player page as one json tv state. priority:
+	-- search (computer open, hdmi input) > error > loading > playing
+	-- > idle. key covers everything rendered, progress included, so
+	-- loading updates actually reach the page.
 	function ENT:ApplyState(force)
 		if not IsValid(self.Panel) or not self.Ready then return end
 		local now = GMP.Now
 		local item = now.item
-		local key = table.concat({
-			now.state, item and item.rendition_id or "",
-			tostring(now.started_at), tostring(now.offset_at_start),
-		}, "|")
+		local queue = {}
+		for _, q in ipairs(GMP.Queue or {}) do
+			table.insert(queue, { title = q.title })
+		end
+		local st
+		if GMP.TV then
+			st = GMP.TV
+		elseif now.state == "error" and item then
+			st = { mode = "error", title = item.title,
+				message = item.error or "failed", queue = queue }
+		elseif item and (now.state == "buffering" or not item.media_url) then
+			st = { mode = "loading", title = item.title,
+				thumbnail = item.thumbnail, requester = item.requester,
+				stage = item.job_state or "resolving",
+				progress = item.progress or 0, queue = queue }
+		elseif item then
+			st = { mode = "playing", title = item.title,
+				paused = now.state == "paused", queue = queue }
+		else
+			st = { mode = "idle", queue = queue }
+		end
+		local key = util.TableToJSON(st) .. "|" .. now.state .. "|"
+			.. tostring(now.started_at) .. "|" .. tostring(now.offset_at_start)
 		if not force and key == self.AppliedKey then return end
 		self.AppliedKey = key
 		local panel = self.Panel
-		if not item then
-			panel:RunJavascript("gmpPlayer.showIdle()")
-		elseif now.state == "buffering" or not item.media_url then
+		if st.mode == "playing" then
+			self.WasPlaying = true
+			-- play() only when playback anchors change; queue/badge
+			-- updates must not re-seek (currentTime lies, slice 0)
+			local playKey = table.concat({ item.media_url or "", now.state,
+				tostring(now.started_at), tostring(now.offset_at_start) }, "|")
+			if force or playKey ~= self.PlayKey then
+				self.PlayKey = playKey
+				local offset = GMP.ExpectedPosition()
+				panel:RunJavascript(string.format("gmpPlayer.play(%s,%.3f,%s)",
+					jsString(item.media_url), offset,
+					now.state == "paused" and "true" or "false"))
+			end
 			panel:RunJavascript(string.format(
-				"gmpPlayer.showBuffering(%s,%s,%s)",
-				jsString(item.title), jsString(item.thumbnail),
-				jsString(item.job_state or "resolving")))
+				"gmpPlayer.showState(JSON.parse(%s))",
+				jsString(util.TableToJSON(st))))
 		else
-			local offset = GMP.ExpectedPosition()
-			panel:RunJavascript(string.format("gmpPlayer.play(%s,%.3f,%s)",
-				jsString(item.media_url), offset,
-				now.state == "paused" and "true" or "false"))
+			if st.mode ~= "searching" then self.WasPlaying = false end
+			panel:RunJavascript(string.format(
+				"gmpPlayer.showState(JSON.parse(%s))",
+				jsString(util.TableToJSON(st))))
 		end
 	end
 

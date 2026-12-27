@@ -114,6 +114,27 @@ if SERVER then
 	end
 	GMP.Advance = advance
 
+	-- failure is a tv state, not a silent skip: show it, then move on.
+	local function failItem(item, msg)
+		item.state = "failed"
+		item.error = msg
+		if GMP.Now.item == item then
+			GMP.Now = { state = "error", item = item,
+				started_at = CurTime(), offset_at_start = 0 }
+			broadcast()
+			timer.Simple(8, function()
+				if GMP.Now.state == "error" and GMP.Now.item == item then
+					advance()
+				end
+			end)
+		else
+			for i, q in ipairs(GMP.Queue) do
+				if q == item then table.remove(GMP.Queue, i) break end
+			end
+			broadcast()
+		end
+	end
+
 	local function pollJob(item)
 		backendCall("GET", "/jobs/" .. item.job_id, nil, function(job)
 			if job.state == "ready" and job.rendition then
@@ -127,46 +148,68 @@ if SERVER then
 					startItem(item)
 				else broadcast() end
 			elseif job.state == "failed" then
-				item.state = "failed"
-				item.error = job.error and (job.error.message or job.error.error) or "failed"
-				if GMP.Now.item == item then advance() else broadcast() end
+				failItem(item, job.error and
+					(job.error.message or job.error.error) or "failed")
 			else
 				item.progress = job.progress or 0
-				item.job_state = job.state
-				if GMP.Now.item == item then broadcast() end
-				timer.Simple(2, function()
+				item.job_state = job.stage or job.state
+				if job.title and job.title ~= "" then item.title = job.title end
+				if job.thumbnail and job.thumbnail ~= "" then
+					item.thumbnail = job.thumbnail
+				end
+				if job.duration and job.duration > 0 then
+					item.duration = job.duration
+				end
+				broadcast()
+				timer.Simple(1, function()
 					if item.state == "resolving" then pollJob(item) end
 				end)
 			end
-		end, function(err)
-			item.state = "failed" item.error = err
-			if GMP.Now.item == item then advance() else broadcast() end
-		end)
+		end, function(err) failItem(item, err) end)
 	end
 
 	function GMP.QueueURL(url, ply)
-		local item = { title = url, state = "resolving", progress = 0,
+		local item = { title = url, url = url, state = "resolving",
+			progress = 0, job_state = "resolving",
 			requester = IsValid(ply) and ply:Nick() or "console" }
+		-- queue first, resolve second: the tv shows now-loading from
+		-- the moment of selection, never a silent black rectangle.
+		table.insert(GMP.Queue, item)
+		if not GMP.Now.item then advance() else broadcast() end
 		backendCall("POST", "/resolve",
 			{ source = "youtube", url = url, requester = item.requester },
 			function(job)
 				item.job_id = job.job_id
+				if job.title and job.title ~= "" then item.title = job.title end
+				if job.thumbnail and job.thumbnail ~= "" then
+					item.thumbnail = job.thumbnail
+				end
 				if job.rendition then
 					item.title = job.rendition.title
 					item.duration = job.rendition.duration
 					item.thumbnail = job.rendition.thumbnail
 				end
-				table.insert(GMP.Queue, item)
 				notice(ply, "queued: " .. item.title)
-				if not GMP.Now.item then advance() else broadcast() end
 				if job.state == "ready" and job.rendition then
 					item.state = "ready"
 					item.rendition_id = job.rendition.rendition_id
 					item.media_url = job.media_url
-					if GMP.Now.item == item then startItem(item) else broadcast() end
-				else pollJob(item) end
+					if GMP.Now.item == item
+						and GMP.Now.state == "buffering" then
+						startItem(item)
+					else broadcast() end
+				elseif job.state == "failed" then
+					failItem(item, job.error and
+						(job.error.message or job.error.error) or "failed")
+				else
+					broadcast()
+					pollJob(item)
+				end
 			end,
-			function(err) notice(ply, "could not queue: " .. err) end)
+			function(err)
+				notice(ply, "could not queue: " .. err)
+				failItem(item, err)
+			end)
 	end
 
 	local function canControl(ply)
@@ -204,7 +247,11 @@ if SERVER then
 				net.WriteString(util.TableToJSON(data.results or {}))
 				net.Send(ply)
 			end,
-			function(err) notice(ply, "search failed: " .. err) end)
+			function(err)
+				net.Start("gmp_search_results")
+				net.WriteString(util.TableToJSON({ error = err }))
+				net.Send(ply)
+			end)
 	end)
 
 	timer.Create("gmp_track_end", 1, 0, function()
@@ -267,15 +314,25 @@ if CLIENT then
 		end
 	end)
 
-	-- request computer ui, first form: panel opens from the computer
-	-- entity; type a search (or paste url), pick a result, it queues.
-	-- literal world-keyboard typing is a later pass.
+	-- hdmi: the computer is input, the tv is display. while the panel
+	-- is open, GMP.TV holds the search state every screen renders;
+	-- closing it (or queueing) hands the tv back to playback state.
+	GMP.TV = nil
+	function GMP.PushTV()
+		for _, ent in ipairs(ents.FindByClass("gmp_screen")) do
+			if ent.ApplyState then ent:ApplyState(true) end
+		end
+	end
+
+	-- request computer ui: panel is the keyboard for now; query and
+	-- results render live on the tv. literal world-keyboard typing is
+	-- a later pass.
 	local frameRef
 	function GMP.OpenComputer()
 		if IsValid(frameRef) then frameRef:Remove() end
 		local frame = vgui.Create("DFrame")
 		frameRef = frame
-		frame:SetTitle("request computer")
+		frame:SetTitle("request computer — search shows on the tv")
 		frame:SetSize(560, 520) frame:Center() frame:MakePopup()
 		local entry = vgui.Create("DTextEntry", frame)
 		entry:Dock(TOP)
@@ -287,26 +344,98 @@ if CLIENT then
 		list:AddColumn("length"):SetFixedWidth(70)
 		list:AddColumn("channel"):SetFixedWidth(130)
 		local results = {}
+		local selected = 0 -- 0-based, mirrors tv highlight
+		GMP.TV = { mode = "searching", query = "", results = {},
+			selected = 0, searching = false }
+		GMP.PushTV()
+
+		local function isURL(text)
+			return string.find(text, "youtube%.") or string.find(text, "youtu%.be")
+		end
+		local function queueResult(i)
+			local r = results[i + 1]
+			if not r then return end
+			sendCmd("queue", "https://www.youtube.com/watch?v=" .. r.video_id)
+			frame:Close()
+		end
+		local searchSeq = 0
+		local function doSearch(text)
+			searchSeq = searchSeq + 1
+			local seq = searchSeq
+			GMP.TV.searching = true
+			GMP.TV.error = nil
+			GMP.PushTV()
+			net.Start("gmp_search") net.WriteString(text) net.SendToServer()
+			-- stale-response guard lives in the results handler via seq
+			GMP.TV.seq = seq
+		end
 		local function submit()
 			local text = string.Trim(entry:GetValue())
 			if text == "" then return end
-			if string.find(text, "youtube%.") or string.find(text, "youtu%.be") then
+			if isURL(text) then
 				sendCmd("queue", text) frame:Close() return
 			end
-			net.Start("gmp_search") net.WriteString(text) net.SendToServer()
+			if #results > 0 and GMP.TV.query == text then
+				queueResult(selected) return
+			end
+			doSearch(text)
 		end
 		entry.OnEnter = submit
-		local btn = vgui.Create("DButton", frame)
-		btn:Dock(BOTTOM) btn:SetText("search") btn.DoClick = submit
-		list.OnRowSelected = function(_, _, row)
-			local r = results[row:GetID()]
-			if r then
-				sendCmd("queue", "https://www.youtube.com/watch?v=" .. r.video_id)
-				frame:Close()
+		-- live typing -> tv query, debounced live search
+		entry.OnChange = function()
+			local text = entry:GetValue()
+			if not GMP.TV then return end
+			GMP.TV.query = text
+			GMP.PushTV()
+			local trimmed = string.Trim(text)
+			if #trimmed >= 2 and not isURL(trimmed) then
+				timer.Create("gmp_tv_search", 0.45, 1, function()
+					if IsValid(frame) and GMP.TV
+						and string.Trim(entry:GetValue()) == trimmed then
+						doSearch(trimmed)
+					end
+				end)
 			end
 		end
+		entry.OnKeyCodeTyped = function(_, code)
+			if code == KEY_DOWN or code == KEY_UP then
+				if #results == 0 then return end
+				selected = math.Clamp(
+					selected + (code == KEY_DOWN and 1 or -1),
+					0, #results - 1)
+				list:SelectItem(list:GetLine(selected + 1))
+				if GMP.TV then
+					GMP.TV.selected = selected
+					GMP.PushTV()
+				end
+			end
+		end
+		local btn = vgui.Create("DButton", frame)
+		btn:Dock(BOTTOM) btn:SetText("search / queue selected (enter)")
+		btn.DoClick = submit
+		list.OnRowSelected = function(_, index)
+			selected = index - 1
+			if GMP.TV then
+				GMP.TV.selected = selected
+				GMP.PushTV()
+			end
+		end
+		list.DoDoubleClick = function(_, index) queueResult(index - 1) end
 		net.Receive("gmp_search_results", function()
-			results = util.JSONToTable(net.ReadString()) or {}
+			if not IsValid(frame) then return end
+			local data = util.JSONToTable(net.ReadString()) or {}
+			if GMP.TV then GMP.TV.searching = false end
+			if data.error then
+				results = {}
+				if GMP.TV then
+					GMP.TV.results = {}
+					GMP.TV.error = data.error
+					GMP.PushTV()
+				end
+				return
+			end
+			results = data
+			selected = 0
 			list:Clear()
 			for _, r in ipairs(results) do
 				list:AddLine(r.title,
@@ -314,7 +443,19 @@ if CLIENT then
 						math.floor((r.duration or 0) % 60)),
 					r.channel or "")
 			end
+			if #results > 0 then list:SelectItem(list:GetLine(1)) end
+			if GMP.TV then
+				GMP.TV.results = results
+				GMP.TV.selected = 0
+				GMP.TV.error = nil
+				GMP.PushTV()
+			end
 		end)
+		frame.OnClose = function()
+			timer.Remove("gmp_tv_search")
+			GMP.TV = nil
+			GMP.PushTV()
+		end
 	end
 end
 

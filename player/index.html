@@ -2,24 +2,61 @@
 <html><head><meta charset="utf-8"><title>gmp player</title>
 <style>
   html,body{margin:0;padding:0;background:#000;overflow:hidden;height:100%;
-    font-family:system-ui,sans-serif;color:#eee}
+    font-family:system-ui,sans-serif;color:#f2f2f2}
   video{width:100%;height:100%;display:block;background:#000}
   #overlay{position:fixed;inset:0;display:none;flex-direction:column;
-    align-items:center;justify-content:center;gap:16px;background:#0a0a0c;
-    text-align:center;padding:24px}
-  #overlay img{max-width:480px;max-height:270px;border-radius:8px}
-  #title{font-size:28px;max-width:900px}
-  #status{font-size:18px;color:#9a9aa3}
+    background:#101014;padding:48px 64px;box-sizing:border-box}
+  .kicker{font-size:22px;letter-spacing:3px;color:#b8b8c0;text-transform:lowercase}
+  .big{font-size:54px;font-weight:700;line-height:1.15;margin:10px 0 18px;
+    text-transform:lowercase}
+  .sub{font-size:26px;color:#cfcfd6;line-height:1.4}
+  .row{display:flex;gap:36px;align-items:flex-start;flex:1;min-height:0}
+  .grow{flex:1;min-width:0}
+  #thumb{width:480px;max-width:42vw;aspect-ratio:16/9;object-fit:cover;
+    border:3px solid #f2f2f2;border-radius:10px;background:#000}
+  .barwrap{margin-top:34px}
+  .bar{height:26px;border:3px solid #f2f2f2;border-radius:6px;overflow:hidden;
+    background:#000}
+  .bar>div{height:100%;width:0;background:repeating-linear-gradient(
+    45deg,#f2f2f2 0 16px,#8a8a94 16px 32px);transition:width .4s}
+  .bar.indet>div{width:35%;animation:slide 1.2s ease-in-out infinite alternate}
+  @keyframes slide{from{margin-left:0}to{margin-left:65%}}
+  .stage{font-size:28px;margin-top:14px;text-transform:lowercase}
+  .queue{margin-top:30px;font-size:24px;color:#cfcfd6;line-height:1.5}
+  .queue .qh{color:#b8b8c0;letter-spacing:2px;font-size:20px;
+    text-transform:lowercase}
+  .query{font-size:46px;font-weight:700;margin:8px 0 26px;word-break:break-word}
+  .query .cursor{display:inline-block;width:22px;height:44px;background:#f2f2f2;
+    vertical-align:-6px;margin-left:6px;animation:blink 1s steps(1) infinite}
+  @keyframes blink{50%{opacity:0}}
+  .results{flex:1;min-height:0;overflow:hidden}
+  .result{display:flex;gap:20px;align-items:baseline;padding:13px 18px;
+    border:3px solid transparent;border-radius:8px;font-size:30px}
+  .result .mark{width:34px;flex:none;font-weight:700}
+  .result .rt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  .result .rm{flex:none;color:#b8b8c0;font-size:24px}
+  .result.sel{border-color:#f2f2f2;background:#f2f2f2;color:#101014}
+  .result.sel .rm{color:#33333a}
+  .errbox{display:flex;gap:28px;align-items:flex-start}
+  .errmark{flex:none;width:84px;height:84px;border:5px solid #f2f2f2;
+    border-radius:50%;font-size:56px;font-weight:700;text-align:center;
+    line-height:84px}
+  #badge{position:fixed;left:36px;bottom:32px;display:none;max-width:70vw;
+    background:rgba(16,16,20,.88);border:2px solid #f2f2f2;border-radius:8px;
+    padding:14px 22px;font-size:28px}
+  #badge .bk{font-size:18px;letter-spacing:2px;color:#b8b8c0;
+    text-transform:lowercase}
 </style></head><body>
 <video id="v" preload="auto" playsinline></video>
-<div id="overlay"><img id="thumb" alt=""><div id="title"></div><div id="status"></div></div>
+<div id="overlay"></div>
+<div id="badge"></div>
 <script>
 "use strict";
 var v = document.getElementById("v");
 var overlay = document.getElementById("overlay");
-var titleEl = document.getElementById("title");
-var statusEl = document.getElementById("status");
-var thumbEl = document.getElementById("thumb");
+var badge = document.getElementById("badge");
+var badgeTimer = null;
 
 function emit(kind, data) {
   try { if (window.gmp && window.gmp.onEvent)
@@ -34,6 +71,116 @@ function snapshot() {
  "stalled","ended","error"].forEach(function (ev) {
   v.addEventListener(ev, function () { emit(ev, snapshot()); });
 });
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+  });
+}
+function fmtDur(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60),
+      s = sec % 60;
+  return (h ? h + ":" + (m < 10 ? "0" : "") : "") + m + ":" +
+    (s < 10 ? "0" : "") + s;
+}
+function queueHtml(queue) {
+  if (!queue || !queue.length) return "";
+  var items = queue.slice(0, 5).map(function (q, i) {
+    return "<div>" + (i + 1) + ". " + esc(q.title || q) + "</div>";
+  }).join("");
+  if (queue.length > 5)
+    items += "<div>+" + (queue.length - 5) + " more</div>";
+  return '<div class="queue"><div class="qh">up next</div>' + items + "</div>";
+}
+function show(html) {
+  overlay.innerHTML = html;
+  overlay.style.display = "flex";
+  badge.style.display = "none";
+}
+function hideOverlay() { overlay.style.display = "none"; }
+
+var stages = {
+  resolving: "resolving",
+  queued: "resolving",
+  fetching: "fetching",
+  remuxing: "remuxing",
+  buffering: "buffering"
+};
+
+function renderIdle(st) {
+  v.pause();
+  show('<div class="kicker">gmp</div>' +
+    '<div class="big">nothing playing</div>' +
+    '<div class="sub">use the request computer to search youtube, ' +
+    'or type !play &lt;url&gt; in chat</div>' + queueHtml(st.queue));
+}
+function renderSearching(st) {
+  var results = st.results || [];
+  var sel = Math.max(0, Math.min(st.selected || 0, results.length - 1));
+  var body;
+  if (st.error) {
+    body = '<div class="sub">search failed: ' + esc(st.error) + "</div>";
+  } else if (st.searching) {
+    body = '<div class="sub">searching…</div>';
+  } else if (!results.length) {
+    body = '<div class="sub">' + (st.query
+      ? "no results yet — keep typing, or press enter"
+      : "type on the request computer; results land here") + "</div>";
+  } else {
+    body = '<div class="results">' + results.slice(0, 8).map(function (r, i) {
+      var meta = [r.channel, r.duration ? fmtDur(r.duration) : ""]
+        .filter(Boolean).join(" · ");
+      return '<div class="result' + (i === sel ? " sel" : "") + '">' +
+        '<div class="mark">' + (i === sel ? "▶" : "") + "</div>" +
+        '<div class="rt">' + esc(r.title) + "</div>" +
+        '<div class="rm">' + esc(meta) + "</div></div>";
+    }).join("") + "</div>";
+  }
+  show('<div class="kicker">search youtube</div>' +
+    '<div class="query">' + esc(st.query || "") +
+    '<span class="cursor"></span></div>' + body +
+    '<div class="sub" style="margin-top:22px">↑ ↓ choose · enter queues it ' +
+    'on this tv</div>');
+}
+function renderLoading(st) {
+  var stage = stages[st.stage] || "loading";
+  var pct = (typeof st.progress === "number" && st.progress > 0)
+    ? Math.min(100, Math.round(st.progress * 100)) : null;
+  var bar = pct === null
+    ? '<div class="bar indet"><div></div></div>'
+    : '<div class="bar"><div style="width:' + pct + '%"></div></div>';
+  show('<div class="row"><div class="grow">' +
+    '<div class="kicker">now loading…</div>' +
+    '<div class="big" style="text-transform:none;font-size:44px">' +
+    esc(st.title || "") + "</div>" +
+    (st.requester ? '<div class="sub">queued by ' + esc(st.requester) +
+      "</div>" : "") +
+    '<div class="barwrap">' + bar +
+    '<div class="stage">' + esc(stage) +
+    (pct === null ? "" : " · " + pct + "%") + "</div></div>" +
+    queueHtml(st.queue) +
+    "</div>" +
+    (st.thumbnail ? '<img id="thumb" alt="" src="' + esc(st.thumbnail) + '">' : "") +
+    "</div>");
+}
+function renderError(st) {
+  show('<div class="errbox"><div class="errmark">!</div><div>' +
+    '<div class="kicker">could not play</div>' +
+    '<div class="big" style="text-transform:none;font-size:42px">' +
+    esc(st.title || "") + "</div>" +
+    '<div class="sub">' + esc(st.message || "failed") + "</div>" +
+    "</div></div>" + queueHtml(st.queue));
+}
+function renderPlayingBadge(st) {
+  hideOverlay();
+  badge.innerHTML = '<div class="bk">' +
+    (st.paused ? "paused" : "now playing") + "</div>" + esc(st.title || "");
+  badge.style.display = "block";
+  if (badgeTimer) clearTimeout(badgeTimer);
+  if (!st.paused) badgeTimer = setTimeout(function () {
+    badge.style.display = "none";
+  }, 6000);
+}
 
 window.gmpPlayer = {
   probe: function () {
@@ -48,8 +195,19 @@ window.gmpPlayer = {
     emit("probe", out);
     return out;
   },
+  // one entry point for every tv state; lua sends the whole state as
+  // json so the page never guesses. mode: idle|searching|loading|error|
+  // playing (badge only; playback itself goes through play()).
+  showState: function (st) {
+    if (!st || !st.mode) return;
+    if (st.mode === "idle") renderIdle(st);
+    else if (st.mode === "searching") renderSearching(st);
+    else if (st.mode === "loading") renderLoading(st);
+    else if (st.mode === "error") renderError(st);
+    else if (st.mode === "playing") renderPlayingBadge(st);
+  },
   play: function (url, offset, paused) {
-    overlay.style.display = "none";
+    hideOverlay();
     if (v.currentSrc !== url) v.src = url;
     var apply = function () {
       v.removeEventListener("loadedmetadata", apply);
@@ -69,22 +227,38 @@ window.gmpPlayer = {
   seek: function (t) { v.currentTime = t; },
   setRate: function (r) { v.playbackRate = r; },
   setVolume: function (x) { v.volume = Math.max(0, Math.min(1, x)); },
+  // legacy spike-era entry points, kept working
   showBuffering: function (title, thumbnail, status) {
     v.pause();
-    titleEl.textContent = title || "";
-    statusEl.textContent = status || "loading";
-    if (thumbnail) { thumbEl.src = thumbnail; thumbEl.style.display = ""; }
-    else { thumbEl.style.display = "none"; }
-    overlay.style.display = "flex";
+    renderLoading({ title: title, thumbnail: thumbnail, stage: status });
   },
-  showIdle: function () {
-    v.pause(); v.removeAttribute("src"); v.load();
-    titleEl.textContent = "";
-    statusEl.textContent = "queue something at the request computer";
-    thumbEl.style.display = "none";
-    overlay.style.display = "flex";
-  },
+  showIdle: function () { renderIdle({}); },
   report: function () { emit("report", snapshot()); }
 };
 emit("ready", { userAgent: navigator.userAgent });
+
+// local verification only: ?demo=idle|searching|loading|error renders a
+// sample state without lua. never set in gmod.
+var demo = /[?&]demo=(\w+)/.exec(location.search);
+if (demo) {
+  var samples = {
+    idle: { mode: "idle", queue: [{ title: "queued thing one" }] },
+    searching: { mode: "searching", query: "never gonna give you up",
+      selected: 1, results: [
+        { title: "Rick Astley - Never Gonna Give You Up (Official Video)",
+          duration: 214, channel: "Rick Astley" },
+        { title: "Never Gonna Give You Up (2022 Remaster)",
+          duration: 214, channel: "Rick Astley" },
+        { title: "Rick Astley - Never Gonna Give You Up (Karaoke)",
+          duration: 253, channel: "Sing King" } ] },
+    loading: { mode: "loading", stage: "fetching", progress: 0.42,
+      title: "Rick Astley - Never Gonna Give You Up (Official Video)",
+      requester: "oz",
+      thumbnail: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+      queue: [{ title: "next thing" }] },
+    error: { mode: "error", title: "some private video",
+      message: "video is private" }
+  };
+  if (samples[demo[1]]) window.gmpPlayer.showState(samples[demo[1]]);
+}
 </script></body></html>
