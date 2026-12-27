@@ -1,6 +1,6 @@
 if GMP_DEV_FETCH then ENT = {} end
 -- gmp_screen: spike screen entity. DHTML panel -> html material -> rt_screen.
-AddCSLuaFile()
+if not GMP_DEV_FETCH then AddCSLuaFile() end
 
 ENT.Type = "anim"
 ENT.Base = "base_anim"
