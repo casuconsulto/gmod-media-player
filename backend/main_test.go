@@ -195,3 +195,67 @@ func TestFormatSelectorPrefersVP9(t *testing.T) {
 		t.Errorf("selector does not lead with vp9: %s", sel)
 	}
 }
+
+func TestDownloadProgressMonotonicAcrossStreams(t *testing.T) {
+	d := &downloadProgress{}
+	var last float64
+	for _, line := range []string{
+		"download: 10.0%", "download: 55.5%", "download:100.0%",
+		"download:  3.0%", "download: 80.0%", "download:100.0%",
+		"[Merger] Merging formats", "download:garbage%",
+	} {
+		frac, ok := d.feed(line)
+		if strings.HasPrefix(line, "download:") && !strings.Contains(line, "garbage") && !ok {
+			t.Fatalf("%q not parsed", line)
+		}
+		if ok {
+			if frac < last {
+				t.Fatalf("progress went backwards: %v after %v", frac, last)
+			}
+			last = frac
+		}
+	}
+	if last != 1 {
+		t.Fatalf("final progress %v, want 1", last)
+	}
+}
+
+func TestParseFfmpegProgress(t *testing.T) {
+	if frac, ok := parseFfmpegProgress("out_time_us=30000000", 60); !ok || frac != 0.5 {
+		t.Errorf("half = %v,%v want 0.5,true", frac, ok)
+	}
+	if _, ok := parseFfmpegProgress("frame=123", 60); ok {
+		t.Error("non-progress line parsed")
+	}
+	if _, ok := parseFfmpegProgress("out_time_us=30000000", 0); ok {
+		t.Error("unknown duration parsed")
+	}
+	if frac, _ := parseFfmpegProgress("out_time_us=999000000", 60); frac != 1 {
+		t.Errorf("overrun = %v, want clamped 1", frac)
+	}
+}
+
+func TestJobExposesStageAndTitle(t *testing.T) {
+	_, h := testServer(t)
+	w := req(h, "POST", "/resolve",
+		`{"source":"youtube","url":"https://youtu.be/dQw4w9WgXcQ","requester":"oz"}`, true)
+	var job Job
+	_ = json.Unmarshal(w.Body.Bytes(), &job)
+	deadline := time.Now().Add(5 * time.Second)
+	for job.State != "ready" {
+		if time.Now().After(deadline) {
+			t.Fatalf("job never ready: %+v", job)
+		}
+		w = req(h, "GET", "/jobs/"+job.ID, "", true)
+		_ = json.Unmarshal(w.Body.Bytes(), &job)
+	}
+	if job.Stage != "ready" || job.Title != "t" || job.Progress != 1 {
+		t.Errorf("job stage/title/progress = %q/%q/%v", job.Stage, job.Title, job.Progress)
+	}
+	raw := w.Body.String()
+	for _, field := range []string{`"stage"`, `"title"`, `"progress"`} {
+		if !strings.Contains(raw, field) {
+			t.Errorf("job json missing %s: %s", field, raw)
+		}
+	}
+}

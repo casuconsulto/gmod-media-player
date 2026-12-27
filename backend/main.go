@@ -149,8 +149,12 @@ type Rendition struct {
 
 type Job struct {
 	ID        string     `json:"job_id"`
-	State     string     `json:"state"` // queued|fetching|remuxing|ready|failed
-	Progress  float64    `json:"progress"`
+	State     string     `json:"state"`    // queued|fetching|remuxing|ready|failed
+	Stage     string     `json:"stage"`    // resolving|fetching|remuxing|ready|failed
+	Progress  float64    `json:"progress"` // 0..1 within Stage
+	Title     string     `json:"title,omitempty"`
+	Thumbnail string     `json:"thumbnail,omitempty"`
+	Duration  float64    `json:"duration,omitempty"`
 	Error     *apiError  `json:"error,omitempty"`
 	Rendition *Rendition `json:"rendition,omitempty"`
 	MediaURL  string     `json:"media_url,omitempty"`
@@ -349,6 +353,8 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		s.saveSidecar(rd)
 		job := s.newJobLocked(videoID, req.Requester)
 		job.State = "ready"
+		job.Stage = "ready"
+		job.Title, job.Thumbnail, job.Duration = rd.Title, rd.Thumbnail, rd.Duration
 		job.Progress = 1
 		job.Rendition = rd
 		job.MediaURL = s.mediaURL(rd)
@@ -375,7 +381,7 @@ func (s *Server) newJobLocked(videoID, requester string) *Job {
 	s.seq++
 	j := &Job{
 		ID:    fmt.Sprintf("job-%d-%d", time.Now().Unix(), s.seq),
-		State: "queued", videoID: videoID, requester: requester,
+		State: "queued", Stage: "resolving", videoID: videoID, requester: requester,
 		createdAt: time.Now(),
 	}
 	s.jobs[j.ID] = j
@@ -385,6 +391,18 @@ func (s *Server) newJobLocked(videoID, requester string) *Job {
 func (s *Server) setJob(j *Job, state string, progress float64) {
 	s.mu.Lock()
 	j.State = state
+	j.Stage = state
+	if progress >= 0 {
+		j.Progress = progress
+	}
+	s.mu.Unlock()
+}
+
+// setStage moves only the display stage (metadata lookup is "resolving"
+// while State stays "fetching" for older clients).
+func (s *Server) setStage(j *Job, stage string, progress float64) {
+	s.mu.Lock()
+	j.Stage = stage
 	if progress >= 0 {
 		j.Progress = progress
 	}
@@ -398,6 +416,7 @@ func (s *Server) failJob(j *Job, err error) {
 	}
 	s.mu.Lock()
 	j.State = "failed"
+	j.Stage = "failed"
 	j.Error = ae
 	s.mu.Unlock()
 	log.Printf("job %s failed: %s", j.ID, ae)
@@ -408,6 +427,7 @@ func (s *Server) runJob(j *Job) {
 	defer func() { <-s.sem }()
 
 	s.setJob(j, "fetching", 0)
+	s.setStage(j, "resolving", 0)
 	meta, err := s.fetcher.Metadata(j.videoID)
 	if err != nil {
 		s.failJob(j, err)
@@ -423,6 +443,9 @@ func (s *Server) runJob(j *Job) {
 		return
 	}
 
+	s.mu.Lock()
+	j.Title, j.Thumbnail, j.Duration = meta.Title, meta.Thumbnail, meta.Duration
+	s.mu.Unlock()
 	dest := s.renditionPath(j.videoID)
 	err = s.fetcher.Fetch(j.videoID, s.cfg.Quality, dest,
 		func(state string, progress float64) { s.setJob(j, state, progress) })
@@ -450,6 +473,7 @@ func (s *Server) runJob(j *Job) {
 	s.mu.Lock()
 	s.cache[rd.ID] = rd
 	j.State = "ready"
+	j.Stage = "ready"
 	j.Progress = 1
 	j.Rendition = rd
 	j.MediaURL = s.mediaURL(rd)

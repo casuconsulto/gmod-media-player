@@ -172,14 +172,10 @@ func (f *YtdlpFetcher) Fetch(videoID string, quality int, dest string,
 		return err
 	}
 	sc := bufio.NewScanner(stdout)
+	tracker := &downloadProgress{}
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if strings.HasPrefix(line, "download:") {
-			pct := strings.TrimSuffix(strings.TrimSpace(
-				strings.TrimPrefix(line, "download:")), "%")
-			if v, err := strconv.ParseFloat(pct, 64); err == nil {
-				progress("fetching", v/100)
-			}
+		if frac, ok := tracker.feed(sc.Text()); ok {
+			progress("fetching", frac)
 		}
 	}
 	if err := cmd.Wait(); err != nil {
@@ -194,13 +190,52 @@ func (f *YtdlpFetcher) Fetch(videoID string, quality int, dest string,
 	defer os.Remove(downloaded)
 
 	progress("remuxing", 0)
-	return f.remuxOrTranscode(downloaded, dest)
+	return f.remuxOrTranscode(downloaded, dest, progress)
 }
 
 // remuxOrTranscode: stream-copy when codecs are already stock-safe
 // (vp9/vp8 + opus/vorbis), else transcode to vp9+opus (slow, labeled
 // by job state remuxing either way; queue ui copy distinguishes later).
-func (f *YtdlpFetcher) remuxOrTranscode(src, dest string) error {
+// downloadProgress folds yt-dlp's per-stream percents (video, then
+// audio, percent resetting between them) into one monotonic 0..1.
+// streams are weighted equally; exact byte split is not known up front.
+type downloadProgress struct {
+	done int     // streams finished
+	last float64 // last percent seen in current stream, 0..1
+	peak float64 // monotonic floor for the combined value
+}
+
+func (d *downloadProgress) feed(line string) (float64, bool) {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "download:") {
+		return 0, false
+	}
+	pct := strings.TrimSuffix(strings.TrimSpace(
+		strings.TrimPrefix(line, "download:")), "%")
+	v, err := strconv.ParseFloat(pct, 64)
+	if err != nil {
+		return 0, false
+	}
+	v /= 100
+	if v < d.last-0.01 { // percent reset: previous stream finished
+		d.done++
+	}
+	d.last = v
+	// assume two streams (video+audio); a single-stream download just
+	// sits at its half until remuxing takes the stage over.
+	frac := (float64(d.done) + v) / 2
+	if frac > 1 {
+		frac = 1
+	}
+	if frac < d.peak {
+		frac = d.peak
+	}
+	d.peak = frac
+	return frac, true
+}
+
+func (f *YtdlpFetcher) remuxOrTranscode(src, dest string,
+	progress func(string, float64)) error {
 	codecs, err := probeCodecs(f.Ffmpeg, src)
 	if err != nil {
 		return err
@@ -216,21 +251,76 @@ func (f *YtdlpFetcher) remuxOrTranscode(src, dest string) error {
 			"-deadline", "realtime", "-cpu-used", "8",
 			"-c:a", "libopus", "-b:a", "128k", "-f", "webm", dest}
 	}
+	args = append([]string{"-nostats", "-progress", "pipe:1"}, args...)
 	cmd := exec.Command(f.Ffmpeg, args...)
-	out, err := cmd.CombinedOutput()
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		return err
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	dur := probeDuration(f.Ffmpeg, src)
+	sc := bufio.NewScanner(stdout)
+	for sc.Scan() {
+		if frac, ok := parseFfmpegProgress(sc.Text(), dur); ok && progress != nil {
+			progress("remuxing", frac)
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
 		return typed("unavailable", "ffmpeg: %s", lines[len(lines)-1])
+	}
+	if progress != nil {
+		progress("remuxing", 1)
 	}
 	return nil
 }
 
-func probeCodecs(ffmpeg, src string) (map[string]string, error) {
+// parseFfmpegProgress reads one -progress key=value line; out_time_us
+// against source duration gives the fraction. ok=false for other lines
+// or unknown duration.
+func parseFfmpegProgress(line string, durationSec float64) (float64, bool) {
+	if durationSec <= 0 || !strings.HasPrefix(line, "out_time_us=") {
+		return 0, false
+	}
+	us, err := strconv.ParseFloat(strings.TrimPrefix(line, "out_time_us="), 64)
+	if err != nil {
+		return 0, false
+	}
+	frac := us / 1e6 / durationSec
+	if frac < 0 {
+		frac = 0
+	}
+	if frac > 1 {
+		frac = 1
+	}
+	return frac, true
+}
+
+func probeDuration(ffmpeg, src string) float64 {
+	ffprobe := ffprobePath(ffmpeg)
+	out, err := exec.Command(ffprobe, "-v", "error",
+		"-show_entries", "format=duration", "-of", "csv=p=0", src).Output()
+	if err != nil {
+		return 0
+	}
+	v, _ := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	return v
+}
+
+func ffprobePath(ffmpeg string) string {
 	ffprobe := strings.Replace(filepath.Base(ffmpeg), "ffmpeg", "ffprobe", 1)
 	if dir := filepath.Dir(ffmpeg); dir != "." {
 		ffprobe = filepath.Join(dir, ffprobe)
 	}
-	out, err := exec.Command(ffprobe, "-v", "error",
+	return ffprobe
+}
+
+func probeCodecs(ffmpeg, src string) (map[string]string, error) {
+	out, err := exec.Command(ffprobePath(ffmpeg), "-v", "error",
 		"-show_entries", "stream=codec_type,codec_name",
 		"-of", "json", src).Output()
 	if err != nil {
