@@ -476,6 +476,28 @@ if CLIENT then
 		if not target.Mat and IsValid(target.Panel) then
 			target.Mat = target.Panel:GetHTMLMaterial()
 		end
+		-- html material ships $ignorez: quad drew through walls
+		-- (oz 02:06). wrap its texture in our own UnlitGeneric
+		-- with depth test on; texture updates in place, wrapper
+		-- stays live. refresh basetexture if cef reallocates it.
+		if target.Mat then
+			local tex = target.Mat:GetTexture("$basetexture")
+			if tex then
+				if not target.DrawMat then
+					target.DrawMat = CreateMaterial(
+						"gmp_html_" .. tostring(target):gsub("%W", "_"),
+						"UnlitGeneric", {
+							["$basetexture"] = tex:GetName(),
+							["$ignorez"] = 0,
+							["$translucent"] = 0,
+						})
+					target.DrawTex = tex
+				elseif target.DrawTex ~= tex then
+					target.DrawMat:SetTexture("$basetexture", tex)
+					target.DrawTex = tex
+				end
+			end
+		end
 		if target.Mat then
 			render.SetMaterial(target.Mat)
 			-- rt_screen screen face (gm-mediaplayer model config):
@@ -553,7 +575,7 @@ if CLIENT then
 			local viewerFront = (EyePos() - center)
 				:Dot(self:GetForward()) > 0
 			if not viewerFront then return end
-			render.SetMaterial(target.Mat)
+			render.SetMaterial(target.DrawMat or target.Mat)
 			-- letterboxed display rect centered in the pane
 			local tl, tr, br, bl = corners(center, dw, dh)
 			local normal = self:GetForward()
