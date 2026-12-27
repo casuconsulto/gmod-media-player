@@ -13,7 +13,7 @@ queueing happens in the room: walk up to the request computer, type
 what you want to watch, pick a result. chat (`!play <url>`, `!skip`,
 `!pause`, `!resume`) and console commands are the fast path.
 
-spec: `~/workspace/specs/gmod-media-player.md`. slice 1 (youtube
+the design spec lives with the project's other specs. slice 1 (youtube
 rip-and-play) is built; jellyfin library shelves are slice 2.
 
 ## pieces
