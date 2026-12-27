@@ -444,9 +444,22 @@ if CLIENT then
 		if _G[name] then keyChars[_G[name]] = pair end
 	end
 
+	local function clipboardText()
+		local clip = GetClipboardText() or ""
+		clip = string.gsub(clip, "%c", " ")
+		return string.Trim(clip)
+	end
 	local function submitCapture()
 		local text = string.Trim(GMP.TV.query or "")
-		if text == "" then return end
+		if text == "" then
+			-- enter on empty query grabs the clipboard as query/url
+			text = clipboardText()
+			if text == "" then return end
+			GMP.TV.query = string.sub(text, 1, 200)
+			text = GMP.TV.query
+			GMP.Log("empty submit: using clipboard, len %d", #text)
+			GMP.PushTV()
+		end
 		if isURL(text) then
 			GMP.Log("queue url typed at computer")
 			sendCmd("queue", text)
@@ -523,6 +536,14 @@ if CLIENT then
 				GMP.TV.query = string.sub(GMP.TV.query, 1, -2)
 				GMP.Log("key %d backspace, query len %d", button,
 					#GMP.TV.query)
+				typeChanged()
+			end
+		elseif button == KEY_V and (input.IsKeyDown(KEY_LCONTROL)
+			or input.IsKeyDown(KEY_RCONTROL)) then
+			local clip = clipboardText()
+			if clip ~= "" then
+				GMP.TV.query = string.sub(GMP.TV.query .. clip, 1, 200)
+				GMP.Log("ctrl+v paste, query len %d", #GMP.TV.query)
 				typeChanged()
 			end
 		elseif keyChars[button] then
