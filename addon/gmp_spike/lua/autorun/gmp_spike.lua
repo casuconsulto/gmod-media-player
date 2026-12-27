@@ -30,6 +30,11 @@ function GMP.NormalizeBase(raw)
 end
 function GMP.Base() return GMP.NormalizeBase(GMP.Backend:GetString()) end
 function GMP.Log(fmt, ...) MsgN(string.format("[gmp] " .. fmt, ...)) end
+-- bump on every lua change: dev-fetch freshness is otherwise unprovable
+-- from a console paste (stale lua = identical symptoms to live bugs)
+GMP.LuaVersion = "2026-12-26-capture2"
+GMP.Log("lua version %s realm=%s", GMP.LuaVersion,
+	CLIENT and "client" or "server")
 
 GMP.Queue = GMP.Queue or {}
 GMP.Now = GMP.Now or { state = "idle", item = nil, started_at = 0, offset_at_start = 0 }
@@ -383,6 +388,7 @@ if CLIENT then
 		GMP.PushTV()
 	end
 	function GMP.StartCapture()
+		GMP.Log("capture start, lua version %s", GMP.LuaVersion)
 		GMP.Capture = { phase = "typing" }
 		if GMP.TV and GMP.TV.mode == "searching" then
 			GMP.TV.phase = "typing"
@@ -583,6 +589,37 @@ if CLIENT then
 			end
 		end
 	end)
+	-- rawkey diagnostic: while capturing, log every key-code
+	-- transition 1..120, mapped or not. distinguishes "keys never
+	-- reach lua" (no rawkey lines) from "mapping broken" (rawkey
+	-- lines, no key lines). transitions only, no repeat spam.
+	local rawState = {}
+	hook.Add("Think", "gmp_capture_rawkey", function()
+		if not GMP.Capture then
+			if next(rawState) then rawState = {} end
+			return
+		end
+		for code = 1, 120 do
+			local down = input.IsKeyDown(code)
+			if down and not rawState[code] then
+				rawState[code] = true
+				GMP.Log("rawkey %d down", code)
+			elseif not down and rawState[code] then
+				rawState[code] = nil
+				GMP.Log("rawkey %d up", code)
+			end
+		end
+	end)
+	concommand.Add("gmp_capture_debug", function()
+		GMP.Log("capture debug: lua=%s capture=%s phase=%s query=%q "
+			.. "pollKeys=%d e=%s enter=%s a=%s",
+			GMP.LuaVersion, tostring(GMP.Capture ~= nil),
+			GMP.Capture and GMP.Capture.phase or "-",
+			GMP.TV and GMP.TV.query or "-",
+			#pollKeys, tostring(input.IsKeyDown(KEY_E)),
+			tostring(input.IsKeyDown(KEY_ENTER)),
+			tostring(input.IsKeyDown(KEY_A)))
+	end)
 	-- escape: engine owns it, but OnPauseMenuShow returning false
 	-- prevents the menu for that press (shift+esc bypasses, engine
 	-- side). exit capture, query preserved, e resumes.
@@ -601,9 +638,23 @@ if CLIENT then
 			+ IN_ATTACK + IN_ATTACK2 + IN_USE + IN_JUMP + IN_DUCK
 			+ IN_SPEED + IN_WALK + IN_RELOAD + IN_ZOOM)
 	end)
+	-- eat only binds that would act on the world while typing. eating
+	-- ALL binds (previous version) likely consumed the key event at
+	-- bind-press stage before input.IsKeyDown polling ever saw it:
+	-- capture engaged, movement frozen, zero keys landed (oz,
+	-- 2026-12-26). CreateMove already strips movement/attack/use;
+	-- weapon switch + chat are the leaks. toggleconsole stays live.
 	hook.Add("PlayerBindPress", "gmp_capture_binds", function(ply, bind, pressed)
 		if not GMP.Capture then return end
-		if GMP.Capture.phase == "typing" then return true end
+		if GMP.Capture.phase == "typing" then
+			if string.match(bind, "^slot%d") or bind == "invnext"
+				or bind == "invprev" or bind == "lastinv"
+				or string.match(bind, "^%+attack")
+				or string.match(bind, "^messagemode") then
+				return true
+			end
+			return
+		end
 		if pressed and (bind == "cancelselect") then
 			GMP.EndCapture()
 			return true
