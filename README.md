@@ -30,7 +30,18 @@ rip-and-play) is built; jellyfin library shelves are slice 2.
 - `player/index.html` — the bare `<video>` page with the lua bridge.
 - `server/serve.py` — static range server from the slice 0 spike.
 
-## run the backend
+## host install (windows)
+
+the host runs the backend on their own machine — residential egress is
+the point (youtube bot-checks hosted-box ips), and joining players
+install nothing by hand. `scripts/package-windows.sh` builds
+`dist/gmp-backend-windows.zip`: `gmpd.exe`, player page,
+`install-deps.ps1` (fetches yt-dlp + ffmpeg/ffprobe into `tools\`),
+`start.ps1` (generates the shared secret locally, exposes the backend
+via `tailscale serve --bg --https=8443`, runs it). full steps in
+`packaging/windows/HOST-INSTALL.md`, shipped as the zip's readme.
+
+## run the backend (from source)
 
 needs go, yt-dlp, ffmpeg/ffprobe.
 

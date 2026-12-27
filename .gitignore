@@ -3,3 +3,4 @@ media/test-*
 jellyfin-test-media/
 backend/cache/
 backend/gmpd
+dist/
