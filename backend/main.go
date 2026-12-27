@@ -3,11 +3,10 @@
 // slice 1 of the gmod media player spec (~/workspace/specs/gmod-media-player.md).
 package main
 
-
 import (
 	"crypto/hmac"
-	_ "embed"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -170,20 +169,22 @@ type Job struct {
 	Error     *apiError  `json:"error,omitempty"`
 	Rendition *Rendition `json:"rendition,omitempty"`
 	MediaURL  string     `json:"media_url,omitempty"`
+	ItemID    string     `json:"item_id,omitempty"`
 	requester string
 	videoID   string
 	createdAt time.Time
 }
 
 type Server struct {
-	cfg     Config
-	fetcher Fetcher
-	mu      sync.Mutex
-	jobs    map[string]*Job
-	cache   map[string]*Rendition // key videoID@quality
-	cool    map[string]time.Time  // requester -> last resolve
-	sem     chan struct{}
-	seq     int
+	cfg      Config
+	jellyfin *jellyfinClient
+	fetcher  Fetcher
+	mu       sync.Mutex
+	jobs     map[string]*Job
+	cache    map[string]*Rendition // key videoID@quality
+	cool     map[string]time.Time  // requester -> last resolve
+	sem      chan struct{}
+	seq      int
 }
 
 func NewServer(cfg Config, f Fetcher) (*Server, error) {
@@ -198,6 +199,7 @@ func NewServer(cfg Config, f Fetcher) (*Server, error) {
 		jobs: map[string]*Job{}, cache: map[string]*Rendition{},
 		cool: map[string]time.Time{}, sem: make(chan struct{}, cfg.MaxJobs),
 	}
+	s.jellyfin = newJellyfinClient(loadJellyfinConfig())
 	s.loadCacheIndex()
 	return s, nil
 }
@@ -297,6 +299,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /search", s.auth(s.handleSearch))
 	mux.HandleFunc("GET /jobs/{id}", s.auth(s.handleJob))
 	mux.HandleFunc("POST /renditions/{id}/pin", s.auth(s.handlePin))
+	mux.HandleFunc("GET /jellyfin/libraries", s.auth(s.handleJellyfinLibraries))
+	mux.HandleFunc("GET /jellyfin/items", s.auth(s.handleJellyfinItems))
+	mux.HandleFunc("POST /jellyfin/progress", s.auth(s.handleJellyfinProgress))
+	mux.HandleFunc("GET /jellyfin/poster/{id}", s.handleJellyfinPoster) // signed
+	mux.HandleFunc("GET /jellyfin/stream/{id}", s.handleJellyfinStream) // signed
+	mux.HandleFunc("HEAD /jellyfin/stream/{id}", s.handleJellyfinStream)
 	mux.HandleFunc("GET /media/{id}", s.handleMedia) // signed url is the auth
 	mux.HandleFunc("HEAD /media/{id}", s.handleMedia)
 	return mux
@@ -332,13 +340,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"service": "gmp", "version": version,
 		"yt_dlp": s.fetcherVersion(), "cache_bytes": bytes,
 		"cache_items": len(s.cache), "queue_depth": depth,
-		"quality": s.cfg.Quality,
+		"quality": s.cfg.Quality, "jellyfin": s.jellyfin != nil,
 	})
 }
 
 type resolveRequest struct {
 	Source    string `json:"source"`
 	URL       string `json:"url"`
+	ItemID    string `json:"item_id"`
 	Requester string `json:"requester"`
 }
 
@@ -348,8 +357,17 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, typed("unsupported", "bad json"))
 		return
 	}
+	if req.Source == "jellyfin" {
+		job, err := s.resolveJellyfin(req.ItemID, req.Requester)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, job)
+		return
+	}
 	if req.Source != "" && req.Source != "youtube" {
-		writeErr(w, http.StatusBadRequest, typed("unsupported", "source %q not in slice 1", req.Source))
+		writeErr(w, http.StatusBadRequest, typed("unsupported", "source %q unknown", req.Source))
 		return
 	}
 	videoID, err := parseYouTubeURL(req.URL)
